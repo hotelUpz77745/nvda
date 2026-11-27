@@ -41,7 +41,9 @@ class TestConfigAndSSOT(unittest.TestCase):
         self.assertAlmostEqual(paper_passport.capital.fixed_notional_usd, 20.0)
         self.assertTrue(prod_app["telegram"]["enabled"])
         self.assertTrue(paper_app["telegram"]["enabled"])
-        self.assertTrue(prod_app["binance_futures"]["dry_run"])
+        self.assertNotIn("dry_run", prod_app["binance_futures"])
+        self.assertEqual(prod_passport.passport_tier, "PROD_MIN")
+        self.assertEqual(paper_passport.passport_tier, "PAPER")
 
     def test_ssot_violation_rejected(self) -> None:
         prod_app = StrictConfigLoader.read_json(ROOT_DIR / "NewsBot" / "CFG" / "app.json")

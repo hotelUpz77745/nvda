@@ -192,6 +192,9 @@ class NewsStrategyPassport:
     microstructure_gate: MicrostructureGateConfig
     entry_execution: EntryExecutionConfig
     exit_management: ExitManagementConfig
+    passport_tier: str = "PROD_MIN"
+    required_env_keys: Tuple[str, ...] = ()
+    feeds_override: Dict[str, Any] = None  # type: ignore[assignment]
 
 
 class StrictConfigLoader:
@@ -431,6 +434,9 @@ class StrictConfigLoader:
             microstructure_gate=gate,
             entry_execution=entry_exec,
             exit_management=exit_mgmt,
+            passport_tier=str(raw["passport_tier"]).strip().upper(),
+            required_env_keys=tuple(str(k).strip() for k in raw["required_env_keys"] if str(k).strip()),
+            feeds_override=dict(raw["feeds_override"]) if isinstance(raw["feeds_override"], dict) else {},
         )
         cls._validate_passport(passport)
         return passport

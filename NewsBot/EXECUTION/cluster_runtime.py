@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import time
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from NewsBot.ANALYTICS.live_analytics import LiveAnalyticsManager
 from API.BINANCE.cms_client import BinanceCmsNewsClient
 from API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
 from API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
+from API.BINANCE.ws_position_stream import BinanceFuturesPositionStream
 from API.env_loader import load_dotenv_file
 from API.IPC.market_hub import CrossProcessMarketHub
 from NewsBot.CLASSIFIER.classifier_factory import ClassifierFactory
@@ -53,6 +55,7 @@ class NewsStrategySlot:
     analytics: LiveAnalyticsManager
     stop_calc: AtrStopCalculator
     ws_order_client: Optional[BinanceFuturesWsOrderClient] = None
+    position_stream: Optional[BinanceFuturesPositionStream] = None
 
 
 class NewsClusterRuntime:
@@ -218,6 +221,8 @@ class NewsClusterRuntime:
             await slot.stop_calc.start_background_refresh(slot.passport.symbols)
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.start()
+            if slot.position_stream is not None:
+                await slot.position_stream.start()
 
         tasks: List[asyncio.Task[None]] = [
             asyncio.create_task(
@@ -255,6 +260,8 @@ class NewsClusterRuntime:
             await slot.stop_calc.stop()
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.stop()
+            if slot.position_stream is not None:
+                await slot.position_stream.stop()
         for t in tasks:
             t.cancel()
         for t in tasks:
@@ -356,6 +363,7 @@ class NewsClusterRuntime:
             api_secret_name = str(s_cfg["api_secret_name"]).strip()
 
             ws_client: Optional[BinanceFuturesWsOrderClient] = None
+            pos_stream: Optional[BinanceFuturesPositionStream] = None
             if broker_factory is not None:
                 broker = broker_factory(
                     slot_id, passport, spec_manager, exit_mgr, runtime_store, analytics, app_cfg, _on_trade_alert
@@ -365,7 +373,7 @@ class NewsClusterRuntime:
             else:
                 rest_client = BinanceFuturesRestClient(bf_cfg, api_key_name, api_secret_name, transport=rest_transport)
                 ws_client = BinanceFuturesWsOrderClient(bf_cfg, api_key_name, api_secret_name)
-                broker = BinanceFuturesProdBroker(
+                prod_broker = BinanceFuturesProdBroker(
                     cfg=bf_cfg,
                     spec_manager=spec_manager,
                     rest_client=rest_client,
@@ -378,6 +386,16 @@ class NewsClusterRuntime:
                     runtime_store=runtime_store,
                     analytics=analytics,
                     on_trade_event=_on_trade_alert,
+                )
+                broker = prod_broker
+                pos_stream = BinanceFuturesPositionStream(
+                    api_key_name=api_key_name,
+                    target_symbols=passport.symbols,
+                    on_position_update=prod_broker.on_account_position_update,
+                    on_connected_sync=lambda b=prod_broker, syms=passport.symbols: asyncio.to_thread(
+                        b.reconcile_live_positions, syms, True
+                    ),
+                    base_rest_url=bf_cfg.base_url,
                 )
 
             order_cache = PrecomputedOrderCache(
@@ -400,7 +418,9 @@ class NewsClusterRuntime:
                 broker=broker,
                 telemetry_publisher=telemetry_pub,
             )
-            slots.append(NewsStrategySlot(str(slot_id), api_key_name, passport, broker, orch, analytics, stop_calc, ws_client))
+            slots.append(
+                NewsStrategySlot(str(slot_id), api_key_name, passport, broker, orch, analytics, stop_calc, ws_client, pos_stream)
+            )
 
         ms_cfg = app_cfg["market_stream"]
         peer_paths = [(app_dir / str(p)).resolve() for p in ms_cfg["peer_app_configs"]]
@@ -411,10 +431,22 @@ class NewsClusterRuntime:
             lock_file=ipc_dir / str(ms_cfg["lock_name"]),
             host=str(ms_cfg["host"]),
             port=int(ms_cfg["port"]),
+            snapshot_interval_ms=int(ms_cfg["snapshot_interval_ms"]),
+            initial_prices_fetcher=public_rest.get_prices_bulk if upstream_runner is None else None,
             upstream_runner=upstream_runner,
         )
+        # Применяем feeds_override из активных паспортов поверх news_feeds (паспорт управляет фидами!)
+        effective_feeds_cfg = copy.deepcopy(app_cfg["news_feeds"])
+        for slot in slots:
+            for feed_key, override_val in (slot.passport.feeds_override or {}).items():
+                if feed_key in effective_feeds_cfg and isinstance(effective_feeds_cfg[feed_key], dict):
+                    if isinstance(override_val, bool):
+                        effective_feeds_cfg[feed_key]["enabled"] = override_val
+                    elif isinstance(override_val, dict):
+                        effective_feeds_cfg[feed_key].update(override_val)
+
         feed_hub = MultiFeedIngestionHub.from_app_config(
-            app_cfg["news_feeds"],
+            effective_feeds_cfg,
             cik_to_symbol=cik_map,
             extra_feeds=extra_feeds,
         )

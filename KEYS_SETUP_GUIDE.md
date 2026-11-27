@@ -1,139 +1,57 @@
-# ============================================================
+# ==============================================================================
 # FILE: KEYS_SETUP_GUIDE.md
-# ROLE: Пошаговый гайд: где и как получить все API-ключи и токены для .env
-# ============================================================
+# ROLE: Шпаргалка по уровневым паспортам стратегий (Tiered Passports) и ключам .env
+# ==============================================================================
 
-# Гайд по созданию ключей и запуску (`NewsBot` + `NewsPaper` + `NewsAnalytics`)
+# Паспорта готовности и настройка `.env`
 
-Все секреты хранятся **строго** в корневом файле `.env` (он уже добавлен в `.gitignore` и не попадёт в Git). Шаблон лежит в `.env.example`.
+Вам **не нужно держать в голове** список флагов и ключей. Весь уровень боевой готовности бота (фиды новостей, ИИ-классификатор, проверки стакана и обязательные ключи) задаётся **выбором одного файла `passport`** в `NewsBot/CFG/app.json` (или `NewsPaper/CFG/app.json`).
 
----
-
-## 1. Binance USD-M Futures (`BINANCE_API_KEY`, `BINANCE_API_SECRET`)
-
-### Где создать
-1. Зайдите на [binance.com](https://www.binance.com) → Профиль → **API Management** (`Управление API`).
-2. Нажмите **Create API** → выберите **System generated** (стандартная пара `API Key` + `Secret Key`, HMAC-SHA256).
-3. В настройках ключа обязательно:
-   - Включите галочки **Enable Reading** и **Enable Futures**.
-   - **НЕ включайте** Withdrawals (Вывод средств).
-   - Ограничьте доступ по IP-адресу вашего сервера (**Restrict access to trusted IPs only** — Binance требует это для активации Futures-торговли).
-4. **Обязательно переключите фьючерсный аккаунт в HEDGE Mode:**
-   - Откройте Binance USD-M Futures → Настройки (шестерёнка) → **Position Mode** → **Hedge Mode** (Режим хеджирования).
-   - Установите желаемое плечо и тип маржи вручную в интерфейсе Binance (бот намеренно не трогает настройки плеча).
-
-### Куда вписать в `.env`
-```env
-BINANCE_API_KEY=ваш_ключ_binance
-BINANCE_API_SECRET=ваш_секрет_binance
-```
-
-> **Важно:** в `NewsBot/CFG/app.json` по умолчанию стоит `"dry_run": true`. Бот не будет отправлять реальные ордера, пока вы осознанно не переключите `"dry_run": false`.
+> **Важно (Fail-Fast без `dry_run`):**
+> - Для бумаги существует отдельный бот **`NewsPaper/main.py`**.
+> - Боевой бот **`NewsBot/main.py`** — **СТРОГО LIVE PROD** (флаг `dry_run` полностью удалён, чтобы исключить двойной источник истины).
+> - На старте `NewsBot` жёстко проверяет все `required_env_keys` выбранного паспорта: если хоть один ключ пуст или содержит заглушку — бот **сразу падает с точным списком недостающих ключей**.
 
 ---
 
-## 2. Telegram Боты (`TG_TOKEN` и `TG_TOKEN_PAPER`)
+## 1. Таблица паспортов готовности (`NewsBot/CFG/strategies/`)
 
-Для одновременного запуска `NewsBot` (PROD) и `NewsPaper` (PAPER) создайте **двух разных ботов** (иначе Telegram вернёт ошибку `409 Conflict`).
+Все 4 паспорта используют **единый проверенный в бэктесте риск-профиль `WIDE_RIDE`** (`2*ATR SL`, `BE max(2*ATR, 3%) -> +0.25%`, `NO_FOLLOW_THROUGH 90s`, `Trailing max(2*ATR, 3%) / cb max(2.5*ATR, 4%)`, `15m Insider Anti-FOMO 4*ATR`, `CorrBurst 2/120s`, `Auto-IOC >= $1,000`, `Polarity Inversion`).
 
-### Где создать
-1. В Telegram откройте официального бота **[@BotFather](https://t.me/BotFather)**.
-2. Отправьте `/newbot`, задайте имя (например, `NVDA News PROD`) и username (например, `nvda_news_prod_bot`). Скопируйте выданный токен → это `TG_TOKEN`.
-3. Повторите `/newbot` для бумажного бота (например, `nvda_news_paper_bot`) → это `TG_TOKEN_PAPER`.
-4. Узнайте свой числовой `user_id` через бота **[@userinfobot](https://t.me/userinfobot)** или **[@getmyid_bot](https://t.me/getmyid_bot)**.
-5. Впишите свой `user_id` в `allowed_users` в `NewsBot/CFG/app.json` и `NewsPaper/CFG/app.json`:
-   ```json
-   "telegram": {
-     "enabled": true,
-     "allowed_users": [123456789]
-   }
-   ```
-   *(Если оставить `[]`, ботом сможет управлять любой, кто найдёт его username — перед запуском на сервере обязательно укажите свой ID.)*
-6. Отправьте `/start` каждому из созданных ботов, чтобы Telegram разрешил им присылать вам алерты и Heartbeat.
+| Уровень | Файл паспорта (`passport`) | Фиды (`feeds_override`) | Tier-1 Движок | Стакан | Обязательные ключи в `.env` (`required_env_keys`) |
+|---|---|---|---|---|---|
+| **0. PAPER** | `impulse_paper_v1.json` *(по умолчанию в `NewsPaper`)* | `sec_edgar` | `rule_lexicon` | `false` | `TG_TOKEN_PAPER`, `SEC_EDGAR_USER_AGENT` |
+| **1. PROD MIN** | `impulse_prod_min_v1.json` *(по умолчанию в `NewsBot`)* | `sec_edgar` | `rule_lexicon` | `false` | `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `TG_TOKEN_PROD`, `SEC_EDGAR_USER_AGENT` |
+| **2. PROD PRO** | `impulse_prod_pro_v1.json` *(скоростные WS-молнии)* | `sec_edgar` + **`tree_news`** | `rule_lexicon` | **`true`** | Всё из `PROD MIN` + **`TREE_NEWS_API_KEY`** |
+| **3. PROD AI** | `impulse_prod_ai_v1.json` *(максимум: WS + гибридный ИИ)* | `sec_edgar` + **`tree_news`** | **`hybrid`** (`rule` + Groq `llama-3.1-8b-instant`) | **`true`** | Всё из `PROD PRO` + **`FAST_LLM_API_KEY`** |
+
+*(Для подключения `Synoptic` вместо/вместе с `Tree News` достаточно добавить `"synoptic": true` в `feeds_override` и `"SYNOPTIC_API_KEY"` в `required_env_keys`.)*
 
 ---
 
-## 3. Бесплатный первоисточник SEC EDGAR Form 8-K (`SEC_EDGAR_USER_AGENT`)
+## 2. Где взять каждый ключ и что включить на Binance
 
-Работает **бесплатно и без API-ключа** (уже включён по умолчанию в `app.json` → `news_feeds.sec_edgar.enabled = true`, `ws_mode = false`).
-
-### Что нужно настроить
-Политика SEC (`sec.gov/os/accessing-edgar-data`) требует передавать заголовок `User-Agent` в формате `НазваниеПриложения email@domain.com` (иначе SEC отдаст HTTP 403):
-```env
-SEC_EDGAR_USER_AGENT=MyNewsImpulseBot/1.0 your_real_email@gmail.com
-```
-Частота опроса в `app.json` стоит `poll_interval_sec: 3.0` (строго в рамках лимита SEC `<= 10 req/sec`).
-
-### Апгрейд до миллисекундного SEC-API WebSocket (`SEC_API_KEY`)
-Если нужен субсекундный WebSocket `wss://stream.sec-api.io`:
-1. Зарегистрируйтесь на [sec-api.io](https://sec-api.io/).
-2. Скопируйте API Key из Dashboard в `SEC_API_KEY` в `.env`.
-3. В `app.json` переключите `news_feeds.sec_edgar.ws_mode` на `true`.
+1. **Binance Futures (`BINANCE_API_KEY` + `BINANCE_API_SECRET`)** — обычные HMAC-SHA256 ключи:
+   - Права ключа: **Enable Futures** + IP-whitelist вашего сервера.
+   - **Обязательно один раз вручную на аккаунте Binance Futures:** включить **Hedge Mode (Dual-Side Position)** и выставить нужное плечо (`5x–10x`) на тикерах (`NVDAUSDT`, `TSLAUSDT`, `TRUMPUSDT`, `DOGEUSDT`, `MSTRUSDT`, `COINUSDT`). Бот плечи/маржу по API не трогает.
+2. **Telegram (`TG_TOKEN_PROD` и `TG_TOKEN_PAPER`):**
+   - Два разных бота у `@BotFather` (чтобы `NewsBot` и `NewsPaper` не перехватывали polling друг у друга). Ваш `user_id` (`610822492`) уже прописан в `allowed_users`.
+3. **SEC EDGAR (`SEC_EDGAR_USER_AGENT`):**
+   - Бесплатно, регистрация не нужна. Укажите реальный email по требованию SEC:
+     `SEC_EDGAR_USER_AGENT=MyNewsImpulseBot/1.0 your_real_email@gmail.com`
+4. **Tree News WS (`TREE_NEWS_API_KEY`)** — для `impulse_prod_pro_v1.json` и `impulse_prod_ai_v1.json`:
+   - Подписка на `news.treeofalpha.com` (даёт `<200ms` WS на Reuters, Bloomberg, WSJ, X, Truth Social).
+5. **Groq / Cerebras Fast LLM (`FAST_LLM_API_KEY`)** — для `impulse_prod_ai_v1.json`:
+   - API-ключ на `console.groq.com` (уже прописан URL `https://api.groq.com/openai/v1/chat/completions` и модель `llama-3.1-8b-instant`).
 
 ---
 
-## 4. Synoptic WebSocket (`SYNOPTIC_API_KEY`) — превью и боевой стрим
+## 3. Быстрое переключение уровня и проверка перед стартом
 
-Агрегатор event-стримов (X / Twitter, Truth Social, PR Newswire, GlobeNewswire, правительственные релизы) по единому WebSocket.
-
-### Где создать
-1. Зарегистрируйтесь на [synoptic.com](https://synoptic.com/) (есть бесплатный превью-тир с задержкой для обкатки и платные real-time тиры).
-2. В личном кабинете создайте API Key и настройте нужные потоки (streams).
-3. Впишите ключ в `.env` → `SYNOPTIC_API_KEY=...`.
-4. В `app.json` переключите `news_feeds.synoptic.enabled` на `true`.
-
----
-
-## 5. Tree News / Tree of Alpha (`TREE_NEWS_API_KEY`) — боевой HFT стандарт
-
-Самый быстрый агрегатор под Binance Futures (Bloomberg, Reuters, Truth Social, ключевые аккаунты X, листинги), серверы в Токио рядом с Binance.
-
-### Где создать
-1. Откройте [news.treeofalpha.com](https://news.treeofalpha.com/).
-2. Авторизуйтесь и перейдите в настройки аккаунта / API Keys (доступ к real-time WS требует подписки или стейкинга токена `TREE`).
-3. Скопируйте ключ в `.env` → `TREE_NEWS_API_KEY=...`.
-4. В `app.json` переключите `news_feeds.tree_news.enabled` на `true`.
-
----
-
-## 6. Truth Social DIY-поллер (`truth_social`)
-
-Не требует API-ключа (использует публичный Mastodon JSON эндпоинт `/api/v1/accounts/{id}/statuses`).
-- По умолчанию `enabled: false`, т.к. Truth Social может ограничивать запросы с датацентровых IP Cloudflare.
-- Для включения переключите `news_feeds.truth_social.enabled` на `true` в `app.json`.
-
----
-
-## 7. Постепенное расширение Tier-1 Классификатора
-
-Сейчас в `NewsBot/CFG/strategies/impulse_core_v1.json` активен сверхбыстрый движок `"engine": "rule_lexicon"` (`< 0.5 мс`, 0 зависимостей). Когда будете готовы к апгрейду:
-
-1. **CPU VPS — Локальный ONNX INT8 энкодер (`onnx_encoder`):**
-   - Установите `pip install onnxruntime` (рекомендуется Python 3.11/3.12 на Linux VPS).
-   - Укажите в `impulse_core_v1.json`: `"engine": "onnx_encoder"`, `"onnx_model_path": "models/deberta_int8.onnx"`.
-2. **GPU-сервер — Локальный SLM Single-Token Prefill (`slm_logit`):**
-   - Поднимите локальный `vLLM` или `llama.cpp` сервер с `Qwen2.5-1.5B/3B` или `Gemma-2-2B`.
-   - Укажите `"engine": "slm_logit"`, `"slm_endpoint_url": "http://127.0.0.1:8000/v1/completions"`, `"slm_model_name": "Qwen/Qwen2.5-1.5B-Instruct"`.
-3. **Внешний быстрый API для обкатки (`fast_api`):**
-   - Получите ключ на [console.groq.com](https://console.groq.com/) или [cloud.cerebras.ai](https://cloud.cerebras.ai/), впишите в `FAST_LLM_API_KEY` в `.env`, укажите `"engine": "fast_api"` и `fast_api_url`.
-
----
-
-## 8. Команды запуска
-
+1. Выберите нужный паспорт в `NewsBot/CFG/app.json` → `active_strategies.news_impulse_main.passport`.
+2. Заполните требуемые ключи в `.env`.
+3. Выполните жёсткую проверку готовности перед боевым стартом:
 ```powershell
-# Проверка инициализации без сетевого старта:
 python NewsBot/main.py --check
-python NewsPaper/main.py --check
-python NewsAnalytics/main.py --check
-
-# Запуск бумажного бота (живой стакан Binance + живые фиды):
-python NewsPaper/main.py
-
-# Запуск боевого бота (dry_run: true по умолчанию; автоматически делит 1 Binance WS через IPC):
-python NewsBot/main.py
-
-# On-demand запуск Cold-Path сборщика телеметрии и датасета (ZeroMQ SUB -> SQLite):
-python NewsAnalytics/main.py
-python NewsAnalytics/main.py --report
 ```
+Если чего-то не хватает — бот сразу назовёт конкретный ключ. Если `PROD keys & config validated OK` — можно запускать `python NewsBot/main.py`.

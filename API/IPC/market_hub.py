@@ -1,5 +1,5 @@
 # Path: API/IPC/market_hub.py
-# Role: Межпроцессный Master/Slave TCP-хаб @bookTicker + @aggTrade для кластера NewsBot + NewsPaper (из CLAVA)
+# Role: Общий Master/Slave демон цен (снапшот каждые 20мс + предзагрузка как в HRON_3) для NewsBot и NewsPaper
 
 from __future__ import annotations
 
@@ -10,11 +10,13 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from API.BINANCE.ws_market_stream import AggTradeCallbackFn, BinanceMarketStream, BookTickCallbackFn
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.models import AggTradeTick, BookTickerTick
+
+BulkPricesFetcherFn = Callable[[Sequence[str]], Dict[str, float]]
 
 
 def _is_port_in_use(host: str, port: int) -> bool:
@@ -55,8 +57,6 @@ def discover_cluster_symbols_from_configs(
                     for s in s_cfg.get("symbols", []):
                         if isinstance(s, str) and s.strip():
                             collected.add(s.strip().upper())
-
-    collected.add("BTCUSDT")
     return sorted(collected)
 
 
@@ -89,10 +89,12 @@ async def _binance_market_upstream(
 
 class CrossProcessMarketHub:
     """
-    Автономный Master/Slave IPC стример стакана (@bookTicker) и сделок (@aggTrade):
-    - Кто первый поднялся (NewsBot или NewsPaper) -> Master (1 WS к Binance);
-    - Второй процесс -> Slave (0 WS к Binance; получает снапшот и живые тики по TCP с TCP_NODELAY);
-    - При падении Master Slave автоматически перехватывает роль Master (Failover).
+    Общий демон цен для NewsBot (PROD) и NewsPaper (PAPER) по архитектуре HRON_3:
+    - Master-процесс (кто первый поднялся) держит 1 WS к Binance для всех тикеров кластера,
+      делает разовую предзагрузку начальных цен по REST и рассылает тики/снапшоты по TCP_NODELAY;
+    - Slave-процесс не открывает WS к Binance, а мгновенно получает снапшот и живой поток от Master;
+    - In-memory снапшот цен (`price_snapshot`) обновляется каждые `snapshot_interval_ms` (20 мс);
+    - При падении Master любой Slave бесшовно перехватывает роль Master (Failover).
     """
 
     def __init__(
@@ -104,6 +106,8 @@ class CrossProcessMarketHub:
         port: int = 48323,
         lease_timeout_sec: float = 10.0,
         heartbeat_interval_sec: float = 2.0,
+        snapshot_interval_ms: int = 20,
+        initial_prices_fetcher: Optional[BulkPricesFetcherFn] = None,
         upstream_runner: Optional[MarketUpstreamFn] = None,
     ):
         self.logger = UnifiedLogger("MarketIPC")
@@ -114,6 +118,8 @@ class CrossProcessMarketHub:
         self.lock_file = Path(lock_file)
         self.lease_timeout_sec = float(lease_timeout_sec)
         self.heartbeat_interval_sec = float(heartbeat_interval_sec)
+        self.snapshot_interval_sec: float = max(0.005, float(snapshot_interval_ms) / 1000.0)
+        self._initial_prices_fetcher = initial_prices_fetcher
         self._upstream_runner: MarketUpstreamFn = (
             upstream_runner if upstream_runner is not None else _binance_market_upstream
         )
@@ -124,7 +130,12 @@ class CrossProcessMarketHub:
         self.snapshot_received = asyncio.Event()
         self._is_master = False
         self._clients: Set[asyncio.StreamWriter] = set()
+
         self._latest_books: Dict[str, BookTickerTick] = {}
+        self._staging_prices: Dict[str, Tuple[float, int]] = {}
+        self._price_snapshot: Dict[str, Tuple[float, int]] = {}
+        self._snapshot_seq: int = 0
+        self._last_stream_tick_mono: Dict[str, float] = {}
 
     @property
     def is_master(self) -> bool:
@@ -133,6 +144,21 @@ class CrossProcessMarketHub:
     @property
     def role(self) -> str:
         return "MASTER" if self._is_master else "SLAVE"
+
+    @property
+    def snapshot_seq(self) -> int:
+        return self._snapshot_seq
+
+    def get_price_snapshot(self) -> Dict[str, Tuple[float, int]]:
+        """Возвращает последний 20ms снапшот цен {SYMBOL: (price, event_time_ms)}."""
+        return dict(self._price_snapshot)
+
+    def get_silent_symbols(self, threshold_sec: float, now_mono: Optional[float] = None) -> List[str]:
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        return sorted(
+            s for s in self.local_symbols
+            if s not in self._last_stream_tick_mono or (now - self._last_stream_tick_mono[s]) >= threshold_sec
+        )
 
     def stop(self) -> None:
         self._stop.set()
@@ -174,6 +200,14 @@ class CrossProcessMarketHub:
         while not self._stop.is_set() and self._is_master:
             self._renew_lease()
             await asyncio.sleep(self.heartbeat_interval_sec)
+
+    async def _snapshot_publish_loop(self) -> None:
+        """Каждые 20 мс атомарно обновляет неизменяемый снапшот цен для всех читателей."""
+        while not self._stop.is_set():
+            if self._staging_prices:
+                self._price_snapshot = dict(self._staging_prices)
+                self._snapshot_seq += 1
+            await asyncio.sleep(self.snapshot_interval_sec)
 
     @staticmethod
     def _encode_book(tick: BookTickerTick) -> bytes:
@@ -218,6 +252,30 @@ class CrossProcessMarketHub:
         for dw in dead:
             self._clients.discard(dw)
 
+    async def _preload_initial_snapshot(self, on_book: BookTickCallbackFn) -> None:
+        """Как в HRON_3: разовая оптовая предзагрузка стартовых цен до первого тика WS."""
+        if self._initial_prices_fetcher is None or not self.cluster_symbols:
+            return
+        try:
+            prices = await asyncio.to_thread(self._initial_prices_fetcher, self.cluster_symbols)
+            now_ms = int(time.time() * 1000)
+            for sym, px in prices.items():
+                if px <= 0.0:
+                    continue
+                sym_u = sym.upper().strip()
+                tick = BookTickerTick(sym_u, px, 1.0, px, 1.0, now_ms)
+                self._latest_books[sym_u] = tick
+                self._staging_prices[sym_u] = (px, now_ms)
+                if sym_u in self.local_symbols:
+                    await on_book(tick)
+            self._price_snapshot = dict(self._staging_prices)
+            self._snapshot_seq += 1
+            self.logger.info(
+                f"[IPC] Master preloaded initial price snapshot: {len(prices)}/{len(self.cluster_symbols)} symbols"
+            )
+        except Exception as exc:
+            self.logger.warning(f"[IPC] Master initial price prefetch failed: {exc}")
+
     async def _run_master(
         self,
         on_book: BookTickCallbackFn,
@@ -226,6 +284,7 @@ class CrossProcessMarketHub:
         server = None
         hb_task = None
         up_task = None
+        snap_task = None
         try:
             try:
                 server = await asyncio.start_server(self._handle_slave_client, self.host, self.port)
@@ -235,17 +294,24 @@ class CrossProcessMarketHub:
 
             self._is_master = True
             self.logger.info(
-                f"[IPC] ACQUIRED MASTER on {self.host}:{self.port} | cluster_symbols={len(self.cluster_symbols)}"
+                f"[IPC] ACQUIRED MASTER on {self.host}:{self.port} | "
+                f"cluster_symbols={len(self.cluster_symbols)} | snapshot={int(self.snapshot_interval_sec*1000)}ms"
             )
             hb_task = asyncio.create_task(self._heartbeat_loop())
+            snap_task = asyncio.create_task(self._snapshot_publish_loop())
+            await self._preload_initial_snapshot(on_book)
 
             async def _master_book(tick: BookTickerTick) -> None:
                 self._latest_books[tick.symbol] = tick
+                self._staging_prices[tick.symbol] = (tick.mid_price, tick.event_time_ms)
+                self._last_stream_tick_mono[tick.symbol] = time.monotonic()
                 if tick.symbol in self.local_symbols:
                     await on_book(tick)
                 await self._broadcast_bytes(self._encode_book(tick))
 
             async def _master_trade(tick: AggTradeTick) -> None:
+                self._staging_prices[tick.symbol] = (tick.price, tick.event_time_ms)
+                self._last_stream_tick_mono[tick.symbol] = time.monotonic()
                 if tick.symbol in self.local_symbols and on_trade is not None:
                     await on_trade(tick)
                 await self._broadcast_bytes(self._encode_trade(tick))
@@ -257,12 +323,11 @@ class CrossProcessMarketHub:
             self.ready.set()
             await self._stop.wait()
         finally:
-            if hb_task:
-                hb_task.cancel()
-            if up_task:
-                up_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await up_task
+            for t in (hb_task, snap_task, up_task):
+                if t is not None:
+                    t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await t
             for w in list(self._clients):
                 with contextlib.suppress(Exception):
                     w.close()
@@ -284,7 +349,10 @@ class CrossProcessMarketHub:
         reader, writer = await asyncio.open_connection(self.host, self.port)
         self._enable_nodelay(writer)
         self.ready.set()
-        self.logger.info(f"[IPC] Connected as SLAVE to {self.host}:{self.port} (0 Binance WS)")
+        snap_task = asyncio.create_task(self._snapshot_publish_loop())
+        self.logger.info(
+            f"[IPC] Connected as SLAVE to {self.host}:{self.port} (0 Binance WS, snapshot={int(self.snapshot_interval_sec*1000)}ms)"
+        )
         try:
             while not self._stop.is_set():
                 line = await reader.readline()
@@ -296,6 +364,8 @@ class CrossProcessMarketHub:
                     continue
                 kind = parts[0]
                 if kind == "SNAPSHOT_DONE":
+                    self._price_snapshot = dict(self._staging_prices)
+                    self._snapshot_seq += 1
                     self.snapshot_received.set()
                     continue
                 if kind == "B" and len(parts) >= 7:
@@ -311,6 +381,8 @@ class CrossProcessMarketHub:
                     except ValueError:
                         continue
                     self._latest_books[tick.symbol] = tick
+                    self._staging_prices[tick.symbol] = (tick.mid_price, tick.event_time_ms)
+                    self._last_stream_tick_mono[tick.symbol] = time.monotonic()
                     if tick.symbol in self.local_symbols:
                         await on_book(tick)
                 elif kind == "T" and len(parts) >= 6:
@@ -324,9 +396,14 @@ class CrossProcessMarketHub:
                         )
                     except ValueError:
                         continue
+                    self._staging_prices[tr.symbol] = (tr.price, tr.event_time_ms)
+                    self._last_stream_tick_mono[tr.symbol] = time.monotonic()
                     if tr.symbol in self.local_symbols and on_trade is not None:
                         await on_trade(tr)
         finally:
+            snap_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await snap_task
             self.ready.clear()
             self.snapshot_received.clear()
             with contextlib.suppress(Exception):

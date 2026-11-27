@@ -1,10 +1,11 @@
 # Path: NewsBot/SERVICES/position_reconciler.py
-# Role: Фоновый сервис сверки боевых позиций с Binance (детект ручного закрытия и сброс CFG/runtime в дефолт)
+# Role: Резервный REST-фоллбек сверки позиций (работает в паре с основным User Data Stream ACCOUNT_UPDATE)
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Sequence
 
@@ -13,7 +14,7 @@ from NewsBot.c_log import UnifiedLogger
 
 @dataclass(frozen=True, slots=True)
 class PositionReconcileConfig:
-    """Настройки фоновой сверки позиций с биржей Binance (строго вне Hot Path)."""
+    """Настройки страховочного REST-фоллбека сверки позиций с Binance (основной канал — User Data Stream)."""
 
     enabled: bool
     active_poll_interval_sec: float
@@ -32,11 +33,11 @@ class PositionReconcileConfig:
 
 class PositionReconciliationService:
     """
-    Периодически (вне Hot Path) сверяет открытые позиции боевых слотов с Binance Futures:
-    - обнаруживает ручное закрытие позиции в терминале Binance и мгновенно сбрасывает
-      CFG/runtime/<slot>/<sym>.json до чистой дефолтной структуры (in_position=false, поля=null);
-    - синхронизирует частичное ручное сокращение объёма;
-    - подхватывает позиции, открытые вручную по символам вочлиста.
+    Страховочный REST-фоллбек сверки позиций (строго вне Hot Path):
+    - Основной real-time парсер позиций — BinanceFuturesPositionStream (User Data Stream ACCOUNT_UPDATE);
+    - Если User Data Stream активен — REST fallback срабатывает редко (раз в idle_poll_interval_sec) как страховка;
+    - Если User Data Stream временно отвалился — переключается на частый опрос active_poll_interval_sec (5с),
+      чтобы гарантированно поймать ручное закрытие и сбросить CFG/runtime/<slot>/<sym>.json до дефолта.
     """
 
     def __init__(self, cfg: PositionReconcileConfig, slots: Sequence[Any]):
@@ -45,6 +46,7 @@ class PositionReconciliationService:
         self.logger = UnifiedLogger("PositionReconciler")
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._last_sync_mono: float = 0.0
 
     async def start(self) -> None:
         if not self.cfg.enabled:
@@ -52,7 +54,7 @@ class PositionReconciliationService:
         if self._task is not None and not self._task.done():
             return
         self._stop.clear()
-        self._task = asyncio.create_task(self._loop(), name="position_reconciliation_service")
+        self._task = asyncio.create_task(self._loop(), name="position_reconciliation_fallback")
 
     async def stop(self) -> None:
         self._stop.set()
@@ -80,13 +82,19 @@ class PositionReconciliationService:
                     + len(summary.get("adopted", []))
                 )
             except Exception as exc:
-                self.logger.warning(f"[RECONCILE][{slot.slot_id}] Ошибка сверки с биржей: {exc}")
+                self.logger.warning(f"[RECONCILE_FALLBACK][{slot.slot_id}] Ошибка REST-сверки: {exc}")
+        self._last_sync_mono = time.monotonic()
         return changes
 
     async def _loop(self) -> None:
         while not self._stop.is_set():
+            any_stream_down = any(
+                getattr(s, "position_stream", None) is not None and not s.position_stream.is_connected
+                for s in self.slots
+            )
             has_open = any(s.broker.open_positions_count() > 0 for s in self.slots)
-            delay = self.cfg.active_poll_interval_sec if has_open else self.cfg.idle_poll_interval_sec
+            # Если User Data Stream жив — REST fallback редкий (idle_poll_interval_sec); если упал — частый (active)
+            delay = self.cfg.active_poll_interval_sec if (any_stream_down and has_open) else self.cfg.idle_poll_interval_sec
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), timeout=max(1.0, delay))
             if self._stop.is_set():

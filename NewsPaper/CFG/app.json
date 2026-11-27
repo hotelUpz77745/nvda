@@ -34,6 +34,7 @@
     "host": "127.0.0.1",
     "port": 48323,
     "lock_name": "market_streamer.lock",
+    "snapshot_interval_ms": 20,
     "chunk_size": 40,
     "ping_sec": 15.0,
     "reconnect_min_sec": 1.0,
@@ -161,13 +162,14 @@
   "stale_tick_fallback": {
     "enabled": true,
     "stale_threshold_sec": 20.0,
+    "stream_silence_error_sec": 60.0,
     "poll_interval_sec": 5.0,
     "open_positions_only": false
   },
   "position_reconciliation": {
     "enabled": false,
     "active_poll_interval_sec": 5.0,
-    "idle_poll_interval_sec": 30.0,
+    "idle_poll_interval_sec": 60.0,
     "notify_telegram": true
   },
   "paper_execution": {
@@ -186,14 +188,12 @@
     "timeout_sec": 5.0,
     "time_slack_sec": 0.1,
     "api_rate_limit_sec": 0.05,
-    "dry_run": true,
-    "_desc_dry_run": "В NewsPaper всегда true (псевдоордера по живому стакану)",
     "taker_fee_rate": 0.0005
   },
   "active_strategies": {
     "news_impulse_paper": {
       "enabled": true,
-      "passport": "impulse_core_v1.json",
+      "passport": "impulse_paper_v1.json",
       "api_key_name": "PAPER_VIRTUAL_KEY",
       "api_secret_name": "PAPER_VIRTUAL_SECRET",
       "start_balance_usd": 1000.0,

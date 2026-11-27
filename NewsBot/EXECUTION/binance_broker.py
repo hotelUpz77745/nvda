@@ -208,11 +208,6 @@ class BinanceFuturesProdBroker(ExecutionBroker):
             self.realized_balance_usd = float(meta["realized_balance_usd"])
             self.positions = self.runtime_store.load_slot_positions(self.slot_id, wanted)
 
-        if self.cfg.dry_run:
-            self._persist_all(wanted)
-            self.logger.info(f"[DRY_RUN] Runtime restored from CFG/runtime: {len(self.positions)} open")
-            return len(self.positions)
-
         live_map = self._fetch_exchange_positions_map(wanted)
         now_ms = int(time.time() * 1000)
         synced: Dict[str, OpenPosition] = {}
@@ -266,19 +261,81 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         self.logger.info(f"[RESTORE] Runtime restored & synced with exchange: {len(self.positions)} open positions")
         return len(self.positions)
 
+    def on_account_position_update(
+        self,
+        symbol: str,
+        side: SideType,
+        pos_amt: float,
+        entry_price: float,
+        notify_telegram: bool = True,
+    ) -> str:
+        """
+        Мгновенный обработчик событий Binance User Data Stream (ACCOUNT_UPDATE, из HRON_3):
+        - abs(pos_amt) == 0 -> мгновенный детект ручного закрытия и сброс CFG/runtime/<slot>/<sym>.json в дефолт;
+        - abs(pos_amt) > 0 и нет в памяти -> подхват ручной позиции под виртуальный 2*ATR SL и трейлинг;
+        - abs(pos_amt) > 0 и изменился qty -> синхронизация qty/entry_price в памяти и на диске.
+        """
+        sym = symbol.upper().strip()
+        qty_abs = abs(float(pos_amt))
+        now_ms = int(time.time() * 1000)
+        existing = self.positions.get(sym)
+
+        if qty_abs <= 1e-12:
+            if existing is not None and existing.side == side:
+                self._finalize_external_manual_close(sym, existing, now_ms=now_ms, notify_telegram=notify_telegram)
+                return "CLOSED_EXTERNALLY"
+            return "NOOP"
+
+        if existing is None:
+            self.positions[sym] = self._build_adopted_position(sym, side, qty_abs, float(entry_price), now_ms)
+            self._persist_symbol(sym)
+            if self.analytics is not None:
+                self.analytics.update_open_positions(self.positions, self.last_prices, self.get_equity_usd())
+                self.analytics.flush()
+            self.logger.info(f"[USER_STREAM] Подхвачена позиция с биржи: {sym} {side} qty={qty_abs} ep={entry_price}")
+            return "ADOPTED"
+
+        if existing.side != side:
+            self._finalize_external_manual_close(sym, existing, now_ms=now_ms, notify_telegram=notify_telegram)
+            self.positions[sym] = self._build_adopted_position(sym, side, qty_abs, float(entry_price), now_ms)
+            self._persist_symbol(sym)
+            return "FLIPPED"
+
+        if abs(existing.qty - qty_abs) > 1e-8 or (entry_price > 0.0 and abs(existing.entry_price - entry_price) > 1e-8):
+            self.positions[sym] = OpenPosition(
+                symbol=existing.symbol,
+                side=existing.side,
+                qty=qty_abs,
+                entry_price=float(entry_price) if entry_price > 0.0 else existing.entry_price,
+                entry_ts_ms=existing.entry_ts_ms,
+                stop_loss=existing.stop_loss,
+                take_profit=existing.take_profit,
+                peak_price=existing.peak_price,
+                trailing_active=existing.trailing_active,
+                max_hold_deadline_ms=existing.max_hold_deadline_ms,
+                entry_fee_usd=existing.entry_fee_usd,
+                source_event_id=existing.source_event_id,
+                source_feed=existing.source_feed,
+                peak_ts_ms=existing.peak_ts_ms,
+                breakeven_locked=existing.breakeven_locked,
+                peak_volume_usd=existing.peak_volume_usd,
+                entry_atr=existing.entry_atr,
+            )
+            self._persist_symbol(sym)
+            if self.analytics is not None:
+                self.analytics.update_open_positions(self.positions, self.last_prices, self.get_equity_usd())
+                self.analytics.flush()
+            self.logger.info(f"[USER_STREAM] Синхронизирован объём {sym} {side}: {existing.qty} -> {qty_abs}")
+            return "QTY_SYNCED"
+        return "NOOP"
+
     def reconcile_live_positions(
         self, symbols: Sequence[str], notify_telegram: bool = True
     ) -> Dict[str, List[str]]:
         """
-        Фоновая сверка во время работы бота:
-        - если позиция закрыта вручную на бирже -> очищает память и сбрасывает CFG/runtime/<slot>/<sym>.json в дефолт;
-        - если объём изменён вручную -> синхронизирует qty;
-        - если позиция открыта вручную на бирже -> подхватывает под виртуальный 2*ATR SL и трейлинг.
+        Страховочная REST-сверка позиций с Binance (вызывается на старте, при реконнекте стрима и как редкий fallback).
         """
         summary: Dict[str, List[str]] = {"closed_externally": [], "qty_synced": [], "adopted": []}
-        if self.cfg.dry_run:
-            return summary
-
         wanted = [s.upper().strip() for s in symbols]
         live_map = self._fetch_exchange_positions_map(wanted)
         now_ms = int(time.time() * 1000)
@@ -385,26 +442,20 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
         ref_px = self._current_exit_price(sym, pos.side, pos.entry_price)
 
-        if self.cfg.dry_run:
+        try:
+            resp = self.rest.place_hedge_market_order(sym, close_side, pos.side, pos.qty)
+        except Exception as exc:
+            err_txt = str(exc)
+            # Код -2022 (ReduceOnly Order is rejected): позиция уже закрыта вручную на бирже -> чистый сброс в дефолт!
+            if "-2022" in err_txt or "ReduceOnly Order is rejected" in err_txt:
+                return self._finalize_external_manual_close(sym, pos, now_ms=ts_ms, notify_telegram=True)
+            raise
+        exit_px = float(resp.get("avgPrice") or ref_px)
+        if exit_px <= 0.0:
             exit_px = ref_px
-            self.logger.info(
-                f"[DRY_RUN HEDGE CLOSE] {sym} {close_side} posSide={pos.side} qty={pos.qty} px={exit_px} reason={reason}"
-            )
-        else:
-            try:
-                resp = self.rest.place_hedge_market_order(sym, close_side, pos.side, pos.qty)
-            except Exception as exc:
-                err_txt = str(exc)
-                # Код -2022 (ReduceOnly Order is rejected): позиция уже закрыта вручную на бирже -> чистый сброс в дефолт!
-                if "-2022" in err_txt or "ReduceOnly Order is rejected" in err_txt:
-                    return self._finalize_external_manual_close(sym, pos, now_ms=ts_ms, notify_telegram=True)
-                raise
-            exit_px = float(resp.get("avgPrice") or ref_px)
-            if exit_px <= 0.0:
-                exit_px = ref_px
-            self.logger.info(
-                f"[LIVE HEDGE CLOSE] {sym} {close_side} posSide={pos.side} qty={pos.qty} avg={exit_px} reason={reason}"
-            )
+        self.logger.info(
+            f"[LIVE HEDGE CLOSE] {sym} {close_side} posSide={pos.side} qty={pos.qty} avg={exit_px} reason={reason}"
+        )
 
         del self.positions[sym]
         gross = ((exit_px - pos.entry_price) * pos.qty) if pos.side == "LONG" else ((pos.entry_price - exit_px) * pos.qty)
@@ -470,25 +521,16 @@ class BinanceFuturesProdBroker(ExecutionBroker):
             return False
         order_side = "BUY" if plan.side == "LONG" else "SELL"
 
-        if self.cfg.dry_run:
-            fill_qty = plan.qty
-            fill_px = plan.entry_ref_price
-            self.logger.info(
-                f"[DRY_RUN OPEN] {sym} {order_side} {plan.order_type} posSide={plan.side} "
-                f"qty={plan.qty_str} px={fill_px} cap={plan.limit_price_str} sl={plan.stop_loss} "
-                f"hot_ms={plan.hot_path_latency_ms:.2f}"
-            )
-        else:
-            resp = await self._send_live_entry(plan, order_side)
-            fill_qty = float(resp.get("executedQty") or 0.0)
-            if fill_qty <= 0.0:
-                self.logger.warning(f"[LIVE IOC EXPIRED] {sym} {plan.side} executedQty=0 (status={resp.get('status')})")
-                return False
-            fill_px = float(resp.get("avgPrice") or plan.entry_ref_price) or plan.entry_ref_price
-            self.logger.info(
-                f"[LIVE OPEN] {sym} {order_side} {plan.order_type} posSide={plan.side} "
-                f"qty={fill_qty} avg={fill_px} sl={plan.stop_loss} hot_ms={plan.hot_path_latency_ms:.2f}"
-            )
+        resp = await self._send_live_entry(plan, order_side)
+        fill_qty = float(resp.get("executedQty") or 0.0)
+        if fill_qty <= 0.0:
+            self.logger.warning(f"[LIVE IOC EXPIRED] {sym} {plan.side} executedQty=0 (status={resp.get('status')})")
+            return False
+        fill_px = float(resp.get("avgPrice") or plan.entry_ref_price) or plan.entry_ref_price
+        self.logger.info(
+            f"[LIVE OPEN] {sym} {order_side} {plan.order_type} posSide={plan.side} "
+            f"qty={fill_qty} avg={fill_px} sl={plan.stop_loss} hot_ms={plan.hot_path_latency_ms:.2f}"
+        )
 
         entry_fee = (fill_qty * fill_px) * self.cfg.taker_fee_rate
         self.realized_balance_usd -= entry_fee

@@ -38,7 +38,6 @@ class TestWsOrderAndBrokers(unittest.TestCase):
             timeout_sec=5.0,
             time_slack_sec=0.0,
             api_rate_limit_sec=0.0,
-            dry_run=False,
             taker_fee_rate=0.0005,
         )
 

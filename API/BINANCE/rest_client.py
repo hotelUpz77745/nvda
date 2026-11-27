@@ -32,7 +32,6 @@ class BinanceFuturesConfig:
     timeout_sec: float
     time_slack_sec: float
     api_rate_limit_sec: float
-    dry_run: bool
     taker_fee_rate: float
 
     @classmethod
@@ -47,7 +46,6 @@ class BinanceFuturesConfig:
             timeout_sec=float(raw["timeout_sec"]),
             time_slack_sec=float(raw["time_slack_sec"]),
             api_rate_limit_sec=float(raw["api_rate_limit_sec"]),
-            dry_run=bool(raw["dry_run"]),
             taker_fee_rate=float(raw["taker_fee_rate"]),
         )
 

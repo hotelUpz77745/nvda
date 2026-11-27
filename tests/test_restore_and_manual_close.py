@@ -44,7 +44,7 @@ class TestRestoreAndManualClose(unittest.TestCase):
         self.passport = StrictConfigLoader.load_primary_slot_passport(self.bot_dir, self.app_cfg)
         self.spec_mgr = SpecManager.from_cache_file(self.bot_dir / "CACHE" / "specifications.json")
         self.bf_cfg = BinanceFuturesConfig.from_dict(
-            {**self.app_cfg["binance_futures"], "dry_run": False, "use_ws_order_api": False}
+            {**self.app_cfg["binance_futures"], "use_ws_order_api": False}
         )
 
     def test_restart_restores_all_fields_and_clears_offline_manual_close_to_default(self) -> None:

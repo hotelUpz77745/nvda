@@ -54,8 +54,7 @@ class NewsTelegramRouter:
     def format_status_text(self) -> str:
         rt = self.runtime
         mode = getattr(rt, "mode", "PROD")
-        dry_run = bool(rt.app_cfg["binance_futures"]["dry_run"])
-        mode_badge = "PAPER" if mode == "PAPER" else ("PROD [DRY_RUN]" if dry_run else "PROD [LIVE HEDGE]")
+        mode_badge = "PAPER" if mode == "PAPER" else "PROD [LIVE HEDGE]"
         run_badge = "⏸️ Paused" if getattr(rt, "is_paused", False) else "▶️ Running"
         ipc_role = getattr(getattr(rt, "market_hub", None), "role", "UNKNOWN")
         ipc_syms = len(getattr(getattr(rt, "market_hub", None), "cluster_symbols", []))

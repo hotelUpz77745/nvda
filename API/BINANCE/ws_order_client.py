@@ -102,7 +102,7 @@ class BinanceFuturesWsOrderClient:
         return {"id": req_id, "method": "order.place", "params": params}
 
     async def start(self) -> None:
-        if not self.cfg.use_ws_order_api or self.cfg.dry_run or self._send_fn is not None:
+        if not self.cfg.use_ws_order_api or self._send_fn is not None:
             return
         if is_placeholder_secret(self.api_key) or is_placeholder_secret(self.api_secret):
             self.logger.warning("[WS_FAPI] API keys are placeholders; WS order socket will not connect.")
