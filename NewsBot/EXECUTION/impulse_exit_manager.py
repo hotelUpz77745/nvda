@@ -1,5 +1,5 @@
 # Path: NewsBot/EXECUTION/impulse_exit_manager.py
-# Role: Чистый доменный менеджер импульсных выходов (Virtual SL, TP, Activation Trailing Stop, MaxHold)
+# Role: 5-слойный виртуальный менеджер выходов (SL -> Breakeven -> EarlyKill -> Stall/VolDecay -> max(ATR,fix) Trailing -> MaxHold)
 
 from __future__ import annotations
 
@@ -12,76 +12,158 @@ from NewsBot.CORE.models import ExitReasonType, OpenPosition
 
 class ImpulseExitManager:
     """
-    Чистая доменная логика сопровождения новостной импульсной позиции (SRP, 0 I/O):
-    1. Обновляет peak_price и флаг trailing_active;
-    2. Проверяет триггеры в строгом пессимистичном порядке:
-       STOP_LOSS -> TRAILING_STOP -> TAKE_PROFIT -> MAX_HOLD_TIMEOUT.
+    Чистая доменная логика сопровождения новостной импульсной позиции (0 физических ордеров, 0 I/O):
+    1. Виртуальный SL (включая уже подтянутый безубыток) — проверяется первым;
+    2. Breakeven Lock — перенос виртуального SL в entry ± offset после trigger_profit_ratio;
+    3. Early No-Follow-Through — ранний срез мёртвой новости через check_after_sec;
+    4. Impulse Exhaustion — затухание пика (IMPULSE_STALL) и спад оборота @aggTrade (VOLUME_EXHAUSTION);
+    5. Адаптивный трейлинг-стоп:
+       - активация на расстоянии max(activation_atr_multiplier * ATR, activation_fixed_ratio * entry);
+       - шаг отката от пика: max(callback_atr_multiplier * ATR, callback_fixed_ratio * peak);
+    6. Фиксированный TP (если задан) и жёсткий MaxHold.
     """
 
     def __init__(self, cfg: ExitManagementConfig):
         self.cfg = cfg
+
+    @staticmethod
+    def _favorable_profit_ratio(pos: OpenPosition, price: float) -> float:
+        if pos.entry_price <= 0.0:
+            return 0.0
+        return (
+            (price - pos.entry_price) / pos.entry_price
+            if pos.side == "LONG"
+            else (pos.entry_price - price) / pos.entry_price
+        )
 
     def evaluate(
         self,
         pos: OpenPosition,
         current_price: float,
         now_ms: int,
+        current_volume_usd: Optional[float] = None,
     ) -> Tuple[OpenPosition, Optional[ExitReasonType]]:
         if current_price <= 0.0:
             return pos, None
 
-        # 1. Базовый виртуальный Stop-Loss (всегда проверяется первым)
+        ts_ms = int(now_ms)
+
+        # 1. Виртуальный Stop-Loss (включая подтянутый безубыток) — всегда проверяется первым
         if pos.stop_loss is not None:
             if (pos.side == "LONG" and current_price <= pos.stop_loss) or (
                 pos.side == "SHORT" and current_price >= pos.stop_loss
             ):
                 return pos, "STOP_LOSS"
 
-        # 2. Обновление пика и активация трейлинг-стопа
+        # Обновляем пик цены, время пика и пиковый оборот @aggTrade
         new_peak = pos.peak_price
+        new_peak_ts = pos.peak_ts_ms if pos.peak_ts_ms is not None else pos.entry_ts_ms
         if pos.side == "LONG" and current_price > new_peak:
             new_peak = current_price
+            new_peak_ts = ts_ms
         elif pos.side == "SHORT" and current_price < new_peak:
             new_peak = current_price
+            new_peak_ts = ts_ms
 
-        trailing_active = pos.trailing_active
-        act_ratio = self.cfg.trailing_activation_ratio
-        cb_ratio = self.cfg.trailing_callback_ratio
-        if act_ratio is not None and cb_ratio is not None and pos.entry_price > 0.0:
-            favorable_move = (
-                (new_peak - pos.entry_price) / pos.entry_price
+        new_peak_vol = pos.peak_volume_usd
+        if current_volume_usd is not None and current_volume_usd > new_peak_vol:
+            new_peak_vol = float(current_volume_usd)
+
+        # 2. Breakeven Lock
+        be_cfg = self.cfg.breakeven
+        new_sl = pos.stop_loss
+        be_locked = pos.breakeven_locked
+        peak_profit_ratio = self._favorable_profit_ratio(pos, new_peak)
+        cur_profit_ratio = self._favorable_profit_ratio(pos, current_price)
+
+        if be_cfg.enabled and not be_locked and peak_profit_ratio >= be_cfg.trigger_profit_ratio:
+            be_level = (
+                pos.entry_price * (1.0 + be_cfg.offset_profit_ratio)
                 if pos.side == "LONG"
-                else (pos.entry_price - new_peak) / pos.entry_price
+                else pos.entry_price * (1.0 - be_cfg.offset_profit_ratio)
             )
-            if favorable_move >= act_ratio:
+            if new_sl is None or (pos.side == "LONG" and be_level > new_sl) or (pos.side == "SHORT" and be_level < new_sl):
+                new_sl = be_level
+            be_locked = True
+
+        # 3. Активация адаптивного трейлинга: дистанция = max(mult * ATR, fix_ratio * entry)
+        tr_cfg = self.cfg.trailing
+        trailing_active = pos.trailing_active
+        atr_val = pos.entry_atr or 0.0
+        if tr_cfg.enabled and not trailing_active and pos.entry_price > 0.0:
+            act_dist = max(tr_cfg.activation_atr_multiplier * atr_val, tr_cfg.activation_fixed_ratio * pos.entry_price)
+            favorable_dist = (new_peak - pos.entry_price) if pos.side == "LONG" else (pos.entry_price - new_peak)
+            if favorable_dist >= act_dist:
                 trailing_active = True
 
         updated_pos = (
-            dataclasses.replace(pos, peak_price=new_peak, trailing_active=trailing_active)
-            if (new_peak != pos.peak_price or trailing_active != pos.trailing_active)
+            dataclasses.replace(
+                pos,
+                stop_loss=new_sl,
+                peak_price=new_peak,
+                peak_ts_ms=new_peak_ts,
+                breakeven_locked=be_locked,
+                trailing_active=trailing_active,
+                peak_volume_usd=new_peak_vol,
+            )
+            if (
+                new_sl != pos.stop_loss
+                or new_peak != pos.peak_price
+                or new_peak_ts != pos.peak_ts_ms
+                or be_locked != pos.breakeven_locked
+                or trailing_active != pos.trailing_active
+                or new_peak_vol != pos.peak_volume_usd
+            )
             else pos
         )
 
-        # 3. Проверка срабатывания трейлинг-стопа
-        if updated_pos.trailing_active and cb_ratio is not None:
-            if updated_pos.side == "LONG":
-                trail_level = updated_pos.peak_price * (1.0 - cb_ratio)
-                if current_price <= trail_level:
-                    return updated_pos, "TRAILING_STOP"
-            else:
-                trail_level = updated_pos.peak_price * (1.0 + cb_ratio)
-                if current_price >= trail_level:
-                    return updated_pos, "TRAILING_STOP"
+        # 4. Проверка срабатывания трейлинг-стопа: шаг отката = max(mult * ATR, fix_ratio * peak)
+        if tr_cfg.enabled and updated_pos.trailing_active:
+            cb_dist = max(tr_cfg.callback_atr_multiplier * atr_val, tr_cfg.callback_fixed_ratio * updated_pos.peak_price)
+            if updated_pos.side == "LONG" and current_price <= (updated_pos.peak_price - cb_dist):
+                return updated_pos, "TRAILING_STOP"
+            if updated_pos.side == "SHORT" and current_price >= (updated_pos.peak_price + cb_dist):
+                return updated_pos, "TRAILING_STOP"
 
-        # 4. Фиксированный Take-Profit (если задан)
+        # 5. Фиксированный Take-Profit (если задан)
         if updated_pos.take_profit is not None:
             if (updated_pos.side == "LONG" and current_price >= updated_pos.take_profit) or (
                 updated_pos.side == "SHORT" and current_price <= updated_pos.take_profit
             ):
                 return updated_pos, "TAKE_PROFIT"
 
-        # 5. Выход по истечении времени жизни импульса (MaxHold)
-        if updated_pos.max_hold_deadline_ms is not None and int(now_ms) >= int(updated_pos.max_hold_deadline_ms):
+        # 6. Early No-Follow-Through (ранний срез мёртвой новости)
+        nf_cfg = self.cfg.early_no_follow_through
+        elapsed_sec = max(0.0, (ts_ms - updated_pos.entry_ts_ms) / 1000.0)
+        if nf_cfg.enabled and elapsed_sec >= nf_cfg.check_after_sec:
+            if peak_profit_ratio < nf_cfg.min_favorable_move_ratio:
+                return updated_pos, "NO_FOLLOW_THROUGH"
+
+        # 7. Impulse Exhaustion: застой пика цены (IMPULSE_STALL)
+        ie_cfg = self.cfg.impulse_exhaustion
+        if ie_cfg.peak_stall_enabled and cur_profit_ratio >= ie_cfg.peak_stall_min_profit_ratio:
+            stall_sec = max(0.0, (ts_ms - new_peak_ts) / 1000.0)
+            if stall_sec >= ie_cfg.peak_stall_sec:
+                return updated_pos, "IMPULSE_STALL"
+
+        # 8. Impulse Exhaustion: спад оборота @aggTrade (VOLUME_EXHAUSTION)
+        if (
+            ie_cfg.volume_decay_enabled
+            and current_volume_usd is not None
+            and updated_pos.peak_volume_usd > 0.0
+            and cur_profit_ratio >= ie_cfg.volume_decay_min_profit_ratio
+        ):
+            pullback_from_peak = (
+                (updated_pos.peak_price - current_price) / updated_pos.peak_price
+                if updated_pos.side == "LONG"
+                else (current_price - updated_pos.peak_price) / updated_pos.peak_price
+            )
+            vol_ratio = current_volume_usd / updated_pos.peak_volume_usd
+            if vol_ratio <= ie_cfg.volume_decay_ratio and pullback_from_peak >= ie_cfg.volume_decay_pullback_ratio:
+                return updated_pos, "VOLUME_EXHAUSTION"
+
+        # 9. Жёсткий потолок времени удержания (MaxHold)
+        if updated_pos.max_hold_deadline_ms is not None and ts_ms >= int(updated_pos.max_hold_deadline_ms):
             return updated_pos, "MAX_HOLD_TIMEOUT"
 
         return updated_pos, None

@@ -13,6 +13,9 @@ ExitReasonType = Literal[
     "STOP_LOSS",
     "TAKE_PROFIT",
     "TRAILING_STOP",
+    "NO_FOLLOW_THROUGH",
+    "IMPULSE_STALL",
+    "VOLUME_EXHAUSTION",
     "MAX_HOLD_TIMEOUT",
     "OPPOSITE_NEWS",
     "EQUITY_CUTOFF",
@@ -138,6 +141,7 @@ class PreparedOrderTemplate:
     stop_loss: Optional[float]
     take_profit: Optional[float]
     updated_ts_ms: int
+    entry_atr: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,11 +163,12 @@ class OrderPlan:
     source_event_id: str
     source_feed: str
     hot_path_latency_ms: float
+    entry_atr: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
 class OpenPosition:
-    """Активная открытая импульсная позиция с полями для trailing stop и max-hold."""
+    """Активная открытая импульсная позиция с полями для 5-слойного выхода."""
 
     symbol: str
     side: SideType
@@ -178,6 +183,10 @@ class OpenPosition:
     entry_fee_usd: float
     source_event_id: Optional[str] = None
     source_feed: Optional[str] = None
+    peak_ts_ms: Optional[int] = None
+    breakeven_locked: bool = False
+    peak_volume_usd: float = 0.0
+    entry_atr: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -234,20 +234,6 @@
           "_desc_notional_usd": "Фиксированный notional 1 импульсного входа в USDT (20.0 = $20)"
         }
       },
-      "stop_loss": {
-        "mode": "atr",
-        "_desc_mode": "Режим виртуального стоп-лосса: 'atr' (atr_multiplier * ATR) | 'ratio' (фиксированная доля) | 'none' (без SL)",
-        "atr_timeframe": "15m",
-        "_desc_atr_timeframe": "Таймфрейм свечей Binance Futures для расчёта ATR ('5m', '15m', '1h')",
-        "atr_period": 14,
-        "_desc_atr_period": "Период расчёта ATR в свечах (14)",
-        "atr_multiplier": 2.0,
-        "_desc_atr_multiplier": "Множитель ATR для дистанции стоп-лосса (2.0 = стоп на 2 * ATR от входа)",
-        "atr_refresh_sec": 900.0,
-        "_desc_atr_refresh_sec": "Период фонового обновления снапшота свечей/ATR в секундах (900.0 = раз в 15 мин; первичный прогрев строго ДО старта торгового цикла)",
-        "fixed_ratio": 0.015,
-        "_desc_fixed_ratio": "Дистанция стоп-лосса как доля от 1 (0.015 = 1.50%): для mode='ratio' и как страховочный fallback если ATR ещё не загружен"
-      },
       "symbols": [
         "NVDAUSDT",
         "TSLAUSDT",

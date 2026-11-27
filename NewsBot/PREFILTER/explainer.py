@@ -119,15 +119,18 @@ class NewsScoringExplainer:
         sl = self.passport.stop_loss
         ex = self.passport.exit_management
         sl_desc = (
-            f"виртуальный триггер {sl.atr_multiplier}xATR({sl.atr_timeframe},p={sl.atr_period}) из кэша (обновл. {sl.atr_refresh_sec:.0f}с)"
+            f"виртуальный триггер {sl.atr.multiplier}xATR({sl.atr.timeframe},p={sl.atr.period}) из кэша (обновл. {sl.atr.refresh_sec:.0f}с)"
             if sl.mode == "atr"
-            else f"виртуальный триггер {sl.fixed_ratio}"
+            else f"виртуальный триггер {sl.fixed_pct_from_entry.distance_from_entry_ratio*100:.2f}%"
         )
+        tr = ex.trailing
         preview = (
             f"Сайз=${self.passport.capital.fixed_notional_usd:.2f} | "
-            f"Вход={self.passport.entry_execution.order_type} (cap {self.passport.entry_execution.ioc_slippage_cap_ratio*100:.2f}%) | "
+            f"Вход={self.passport.entry_execution.order_type} | "
             f"SL={sl_desc} | "
-            f"Трейлинг=+{ (ex.trailing_activation_ratio or 0)*100:.1f}% / откат {(ex.trailing_callback_ratio or 0)*100:.1f}% | "
+            f"BE=+{ex.breakeven.trigger_profit_ratio*100:.1f}% | "
+            f"Трейл=max({tr.activation_atr_multiplier}xATR,{tr.activation_fixed_ratio*100:.1f}%) / "
+            f"откат max({tr.callback_atr_multiplier}xATR,{tr.callback_fixed_ratio*100:.1f}%) | "
             f"MaxHold={ex.max_hold_sec}с"
         )
         return XRayTrace(

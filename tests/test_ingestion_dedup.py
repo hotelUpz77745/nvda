@@ -68,6 +68,14 @@ class TestIngestionAndDedup(unittest.TestCase):
         self.assertTrue(dedup.is_duplicate(ev2_same_text))
         self.assertTrue(dedup.is_duplicate(ev3_same_url))
 
+        # Перепечатки с разными суффиксами издателей (- CNBC / - Axios / - WSJ) отсекаются как дубли
+        ev_cnbc = NewsEvent("r1", "google_news_rss", "CNBC", "Nvidia board reinstates Jensen Huang as CEO - CNBC", "", None, 1000, 1001)
+        ev_axios = NewsEvent("r2", "google_news_rss", "Axios", "Nvidia Board Reinstates Jensen Huang as CEO - Axios", "", None, 2000, 2001)
+        ev_cbs = NewsEvent("r3", "google_news_rss", "CBS", "Nvidia reinstates Jensen Huang as CEO board - CBS News", "", None, 3000, 3001)
+        self.assertFalse(dedup.is_duplicate(ev_cnbc))
+        self.assertTrue(dedup.is_duplicate(ev_axios))
+        self.assertTrue(dedup.is_duplicate(ev_cbs))
+
         clock[0] = 170.0
         self.assertFalse(dedup.is_duplicate(ev1))
 

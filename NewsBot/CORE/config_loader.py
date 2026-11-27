@@ -6,14 +6,14 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from NewsBot.CORE.models import OrderKind
 
 
 @dataclass(frozen=True, slots=True)
 class CapitalConfig:
-    """Капитал и режим сайзинга слота (без плеча в расчётах, SSOT из app.json['active_strategies'])."""
+    """Капитал и режим сайзинга слота (SSOT из app.json['active_strategies'])."""
 
     start_balance_usd: float
     leverage_display: int
@@ -70,7 +70,7 @@ class ClassifierConfig:
 
 @dataclass(frozen=True, slots=True)
 class MicrostructureGateConfig:
-    """Конфигурация биржевого Анти-FOMO гейта (доли _ratio, секунды _sec, миллисекунды _ms)."""
+    """Конфигурация Анти-FOMO гейта (стаканные проверки отключаются через orderbook_guards_enabled)."""
 
     max_event_age_ms: int
     max_quote_age_ms: int
@@ -78,6 +78,8 @@ class MicrostructureGateConfig:
     max_chase_move_ratio: float
     macro_chase_window_sec: float
     max_macro_chase_move_ratio: float
+    max_chase_atr_multiplier: Optional[float]
+    orderbook_guards_enabled: bool
     max_spread_ratio: float
     min_top_book_notional_usd: Optional[float]
     symbol_cooldown_sec: float
@@ -94,24 +96,72 @@ class EntryExecutionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class StopLossAtrConfig:
+    timeframe: str
+    period: int
+    multiplier: float
+    refresh_sec: float
+    fallback_distance_from_entry_ratio: Optional[float]
+
+
+@dataclass(frozen=True, slots=True)
+class StopLossFixedConfig:
+    distance_from_entry_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
 class StopLossConfig:
-    """Конфигурация виртуального стоп-лосса из app.json['active_strategies'][slot]['stop_loss'] (SSOT)."""
+    """Режим виртуального стоп-лосса в стиле sizing: 'atr' | 'fixed_pct_from_entry' | 'none'."""
 
     mode: str
-    atr_timeframe: str
-    atr_period: int
-    atr_multiplier: float
-    atr_refresh_sec: float
-    fixed_ratio: Optional[float]
+    atr: StopLossAtrConfig
+    fixed_pct_from_entry: StopLossFixedConfig
+
+
+@dataclass(frozen=True, slots=True)
+class BreakevenConfig:
+    enabled: bool
+    trigger_profit_ratio: float
+    offset_profit_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class EarlyNoFollowConfig:
+    enabled: bool
+    check_after_sec: float
+    min_favorable_move_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class ImpulseExhaustionConfig:
+    peak_stall_enabled: bool
+    peak_stall_sec: float
+    peak_stall_min_profit_ratio: float
+    volume_decay_enabled: bool
+    volume_window_sec: float
+    volume_decay_ratio: float
+    volume_decay_min_profit_ratio: float
+    volume_decay_pullback_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class TrailingConfig:
+    enabled: bool
+    activation_atr_multiplier: float
+    activation_fixed_ratio: float
+    callback_atr_multiplier: float
+    callback_fixed_ratio: float
 
 
 @dataclass(frozen=True, slots=True)
 class ExitManagementConfig:
-    """Конфигурация импульсного менеджера выходов (виртуальные TP/Trailing/MaxHold; SL задаётся в active_strategies)."""
+    """5-слойная конфигурация виртуальных выходов (Breakeven, EarlyKill, Stall/Volume, ATR-Trailing, MaxHold)."""
 
     take_profit_ratio: Optional[float]
-    trailing_activation_ratio: Optional[float]
-    trailing_callback_ratio: Optional[float]
+    breakeven: BreakevenConfig
+    early_no_follow_through: EarlyNoFollowConfig
+    impulse_exhaustion: ImpulseExhaustionConfig
+    trailing: TrailingConfig
     max_hold_sec: Optional[float]
 
 
@@ -141,7 +191,11 @@ class StrictConfigLoader:
         "capital",
         "sizing",
         "max_open_positions",
+    )
+    FORBIDDEN_SLOT_KEYS: Tuple[str, ...] = (
         "stop_loss",
+        "exit_management",
+        "entry_execution",
     )
 
     @staticmethod
@@ -185,11 +239,15 @@ class StrictConfigLoader:
         slot_cfg: Dict[str, Any],
         slot_id: str,
     ) -> NewsStrategyPassport:
-        forbidden = [k for k in cls.FORBIDDEN_PASSPORT_KEYS if k in raw]
-        if forbidden:
+        forb_p = [k for k in cls.FORBIDDEN_PASSPORT_KEYS if k in raw]
+        if forb_p:
             raise ValueError(
-                f"SSOT violation in passport '{raw['strategy_id']}': "
-                f"keys {forbidden} belong strictly to app.json['active_strategies']"
+                f"SSOT violation in passport '{raw['strategy_id']}': keys {forb_p} belong strictly to app.json['active_strategies']"
+            )
+        forb_s = [k for k in cls.FORBIDDEN_SLOT_KEYS if k in slot_cfg]
+        if forb_s:
+            raise ValueError(
+                f"SSOT violation in active_strategies['{slot_id}']: keys {forb_s} belong strictly to strategy passport"
             )
 
         sz_raw = slot_cfg["sizing"]
@@ -206,23 +264,10 @@ class StrictConfigLoader:
             reinvest_notional_equity_ratio=float(reinv_raw["notional_equity_ratio"]),
             fixed_notional_usd=float(fix_raw["notional_usd"]),
         )
-
-        sl_raw = slot_cfg["stop_loss"]
-        sl_fixed = sl_raw["fixed_ratio"]
-        stop_loss = StopLossConfig(
-            mode=str(sl_raw["mode"]).strip().lower(),
-            atr_timeframe=str(sl_raw["atr_timeframe"]).strip(),
-            atr_period=int(sl_raw["atr_period"]),
-            atr_multiplier=float(sl_raw["atr_multiplier"]),
-            atr_refresh_sec=float(sl_raw["atr_refresh_sec"]),
-            fixed_ratio=float(sl_fixed) if sl_fixed is not None else None,
-        )
-
         symbols = tuple(str(s).upper().strip() for s in slot_cfg["symbols"])
 
-        entities_raw = raw["watchlist_entities"]
         entities: Dict[str, WatchlistEntityConfig] = {}
-        for sym_key, ent in entities_raw.items():
+        for sym_key, ent in raw["watchlist_entities"].items():
             sym_u = str(sym_key).upper().strip()
             cik_raw = ent["sec_cik"]
             entities[sym_u] = WatchlistEntityConfig(
@@ -265,6 +310,7 @@ class StrictConfigLoader:
 
         mg_raw = raw["microstructure_gate"]
         min_book = mg_raw["min_top_book_notional_usd"]
+        chase_atr = mg_raw["max_chase_atr_multiplier"]
         gate = MicrostructureGateConfig(
             max_event_age_ms=int(mg_raw["max_event_age_ms"]),
             max_quote_age_ms=int(mg_raw["max_quote_age_ms"]),
@@ -272,6 +318,8 @@ class StrictConfigLoader:
             max_chase_move_ratio=float(mg_raw["max_chase_move_ratio"]),
             macro_chase_window_sec=float(mg_raw["macro_chase_window_sec"]),
             max_macro_chase_move_ratio=float(mg_raw["max_macro_chase_move_ratio"]),
+            max_chase_atr_multiplier=float(chase_atr) if chase_atr is not None else None,
+            orderbook_guards_enabled=bool(mg_raw["orderbook_guards_enabled"]),
             max_spread_ratio=float(mg_raw["max_spread_ratio"]),
             min_top_book_notional_usd=float(min_book) if min_book is not None else None,
             symbol_cooldown_sec=float(mg_raw["symbol_cooldown_sec"]),
@@ -288,22 +336,57 @@ class StrictConfigLoader:
             exit_on_opposite_news=bool(ee_raw["exit_on_opposite_news"]),
         )
 
+        sl_raw = raw["stop_loss"]
+        sl_atr_raw = sl_raw["atr"]
+        sl_fix_raw = sl_raw["fixed_pct_from_entry"]
+        fb_raw = sl_atr_raw["fallback_distance_from_entry_ratio"]
+        stop_loss = StopLossConfig(
+            mode=str(sl_raw["mode"]).strip().lower(),
+            atr=StopLossAtrConfig(
+                timeframe=str(sl_atr_raw["timeframe"]).strip(),
+                period=int(sl_atr_raw["period"]),
+                multiplier=float(sl_atr_raw["multiplier"]),
+                refresh_sec=float(sl_atr_raw["refresh_sec"]),
+                fallback_distance_from_entry_ratio=float(fb_raw) if fb_raw is not None else None,
+            ),
+            fixed_pct_from_entry=StopLossFixedConfig(
+                distance_from_entry_ratio=float(sl_fix_raw["distance_from_entry_ratio"]),
+            ),
+        )
+
         ex_raw = raw["exit_management"]
-        if "stop_loss_ratio" in ex_raw:
-            raise ValueError(
-                "SSOT violation: exit_management.stop_loss_ratio belongs strictly to app.json['active_strategies'][slot]['stop_loss']"
-            )
+        be_raw = ex_raw["breakeven"]
+        nf_raw = ex_raw["early_no_follow_through"]
+        ie_raw = ex_raw["impulse_exhaustion"]
+        tr_raw = ex_raw["trailing"]
         exit_mgmt = ExitManagementConfig(
             take_profit_ratio=float(ex_raw["take_profit_ratio"]) if ex_raw["take_profit_ratio"] is not None else None,
-            trailing_activation_ratio=(
-                float(ex_raw["trailing_activation_ratio"])
-                if ex_raw["trailing_activation_ratio"] is not None
-                else None
+            breakeven=BreakevenConfig(
+                enabled=bool(be_raw["enabled"]),
+                trigger_profit_ratio=float(be_raw["trigger_profit_ratio"]),
+                offset_profit_ratio=float(be_raw["offset_profit_ratio"]),
             ),
-            trailing_callback_ratio=(
-                float(ex_raw["trailing_callback_ratio"])
-                if ex_raw["trailing_callback_ratio"] is not None
-                else None
+            early_no_follow_through=EarlyNoFollowConfig(
+                enabled=bool(nf_raw["enabled"]),
+                check_after_sec=float(nf_raw["check_after_sec"]),
+                min_favorable_move_ratio=float(nf_raw["min_favorable_move_ratio"]),
+            ),
+            impulse_exhaustion=ImpulseExhaustionConfig(
+                peak_stall_enabled=bool(ie_raw["peak_stall_enabled"]),
+                peak_stall_sec=float(ie_raw["peak_stall_sec"]),
+                peak_stall_min_profit_ratio=float(ie_raw["peak_stall_min_profit_ratio"]),
+                volume_decay_enabled=bool(ie_raw["volume_decay_enabled"]),
+                volume_window_sec=float(ie_raw["volume_window_sec"]),
+                volume_decay_ratio=float(ie_raw["volume_decay_ratio"]),
+                volume_decay_min_profit_ratio=float(ie_raw["volume_decay_min_profit_ratio"]),
+                volume_decay_pullback_ratio=float(ie_raw["volume_decay_pullback_ratio"]),
+            ),
+            trailing=TrailingConfig(
+                enabled=bool(tr_raw["enabled"]),
+                activation_atr_multiplier=float(tr_raw["activation_atr_multiplier"]),
+                activation_fixed_ratio=float(tr_raw["activation_fixed_ratio"]),
+                callback_atr_multiplier=float(tr_raw["callback_atr_multiplier"]),
+                callback_fixed_ratio=float(tr_raw["callback_fixed_ratio"]),
             ),
             max_hold_sec=float(ex_raw["max_hold_sec"]) if ex_raw["max_hold_sec"] is not None else None,
         )
@@ -349,31 +432,27 @@ class StrictConfigLoader:
         mg = p.microstructure_gate
         if mg.max_event_age_ms <= 0 or mg.max_quote_age_ms <= 0:
             raise ValueError("microstructure_gate age limits must be > 0 ms")
-        if mg.max_chase_move_ratio <= 0.0 or mg.max_macro_chase_move_ratio <= 0.0 or mg.max_spread_ratio <= 0.0:
-            raise ValueError("microstructure_gate ratios must be positive")
+        if mg.max_chase_move_ratio <= 0.0 or mg.max_macro_chase_move_ratio <= 0.0:
+            raise ValueError("microstructure_gate chase ratios must be positive")
+        if mg.max_chase_atr_multiplier is not None and mg.max_chase_atr_multiplier <= 0.0:
+            raise ValueError("microstructure_gate.max_chase_atr_multiplier must be positive or null")
         if mg.rolling_history_sec < mg.macro_chase_window_sec:
             raise ValueError("microstructure_gate.rolling_history_sec must be >= macro_chase_window_sec")
 
-        if p.entry_execution.ioc_slippage_cap_ratio <= 0.0:
-            raise ValueError("entry_execution.ioc_slippage_cap_ratio must be positive")
-
         sl = p.stop_loss
-        if sl.mode not in ("atr", "ratio", "none"):
+        if sl.mode not in ("atr", "fixed_pct_from_entry", "none"):
             raise ValueError(f"Unsupported stop_loss.mode: {sl.mode}")
-        if sl.mode == "atr":
-            if sl.atr_period < 1 or sl.atr_multiplier <= 0.0 or sl.atr_refresh_sec <= 0.0:
-                raise ValueError("stop_loss atr_period/atr_multiplier/atr_refresh_sec must be positive")
-        if sl.fixed_ratio is not None and sl.fixed_ratio <= 0.0:
-            raise ValueError("stop_loss.fixed_ratio must be positive or null")
+        if sl.atr.period < 1 or sl.atr.multiplier <= 0.0 or sl.atr.refresh_sec <= 0.0:
+            raise ValueError("stop_loss.atr period/multiplier/refresh_sec must be positive")
+        if sl.fixed_pct_from_entry.distance_from_entry_ratio <= 0.0:
+            raise ValueError("stop_loss.fixed_pct_from_entry.distance_from_entry_ratio must be positive")
 
         ex = p.exit_management
         if ex.take_profit_ratio is not None and ex.take_profit_ratio <= 0.0:
             raise ValueError("exit_management.take_profit_ratio must be positive or null")
-        if (ex.trailing_activation_ratio is None) != (ex.trailing_callback_ratio is None):
-            raise ValueError("trailing_activation_ratio and trailing_callback_ratio must both be set or both null")
-        if ex.trailing_activation_ratio is not None and ex.trailing_activation_ratio <= 0.0:
-            raise ValueError("trailing_activation_ratio must be positive")
-        if ex.trailing_callback_ratio is not None and ex.trailing_callback_ratio <= 0.0:
-            raise ValueError("trailing_callback_ratio must be positive")
+        if ex.trailing.activation_fixed_ratio <= 0.0 or ex.trailing.callback_fixed_ratio <= 0.0:
+            raise ValueError("trailing fixed ratios must be positive")
+        if ex.trailing.activation_atr_multiplier <= 0.0 or ex.trailing.callback_atr_multiplier <= 0.0:
+            raise ValueError("trailing atr multipliers must be positive")
         if ex.max_hold_sec is not None and ex.max_hold_sec <= 0.0:
             raise ValueError("exit_management.max_hold_sec must be positive or null")

@@ -203,15 +203,6 @@
           "notional_usd": 20.0
         }
       },
-      "stop_loss": {
-        "mode": "atr",
-        "_desc_mode": "Режим виртуального стоп-лосса: 'atr' (atr_multiplier * ATR) | 'ratio' (фиксированная доля) | 'none' (без SL)",
-        "atr_timeframe": "15m",
-        "atr_period": 14,
-        "atr_multiplier": 2.0,
-        "atr_refresh_sec": 900.0,
-        "fixed_ratio": 0.015
-      },
       "symbols": [
         "NVDAUSDT",
         "TSLAUSDT",

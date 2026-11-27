@@ -73,17 +73,16 @@ class AtrStopCalculator:
     def refresh_symbols_sync(self, symbols: Iterable[str]) -> Dict[str, float]:
         if self.cfg.mode != "atr" or self._klines_fetcher is None:
             return {}
-        limit = max(self.cfg.atr_period + 5, 30)
+        limit = max(self.cfg.atr.period + 5, 30)
         updated: Dict[str, float] = {}
         for raw_sym in symbols:
             sym = str(raw_sym).upper().strip()
             if not sym:
                 continue
             try:
-                klines = self._klines_fetcher(sym, self.cfg.atr_timeframe, limit)
-                # Исключаем последнюю незакрытую свечу при достаточном количестве баров
-                closed_klines = klines[:-1] if len(klines) > (self.cfg.atr_period + 1) else klines
-                atr_val = compute_atr_from_klines(closed_klines, self.cfg.atr_period)
+                klines = self._klines_fetcher(sym, self.cfg.atr.timeframe, limit)
+                closed_klines = klines[:-1] if len(klines) > (self.cfg.atr.period + 1) else klines
+                atr_val = compute_atr_from_klines(closed_klines, self.cfg.atr.period)
                 if atr_val is not None:
                     self._atr_by_symbol[sym] = atr_val
                     updated[sym] = atr_val
@@ -112,16 +111,16 @@ class AtrStopCalculator:
                 if updated:
                     self.logger.info(
                         f"[ATR] Обновлено {len(updated)}/{len(symbols)} символов "
-                        f"({self.cfg.atr_timeframe}, p={self.cfg.atr_period}, x{self.cfg.atr_multiplier})"
+                        f"({self.cfg.atr.timeframe}, p={self.cfg.atr.period}, x{self.cfg.atr.multiplier})"
                     )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self.logger.warning(f"[ATR] Ошибка фонового обновления: {exc}")
-            await asyncio.sleep(self.cfg.atr_refresh_sec)
+            await asyncio.sleep(self.cfg.atr.refresh_sec)
 
     def calculate_stop_loss(self, symbol: str, side: SideType, entry_price: float) -> Optional[float]:
-        """O(1) расчёт округлённого уровня виртуального стоп-лосса для Hot Path и Precompute."""
+        """O(1) расчёт округлённого уровня виртуального стоп-лосса из снапшота."""
         if entry_price <= 0.0 or self.cfg.mode == "none":
             return None
         sym = symbol.upper().strip()
@@ -130,20 +129,14 @@ class AtrStopCalculator:
         if self.cfg.mode == "atr":
             atr_val = self._atr_by_symbol.get(sym)
             if atr_val is not None and atr_val > 0.0:
-                dist = atr_val * self.cfg.atr_multiplier
+                dist = atr_val * self.cfg.atr.multiplier
                 raw_sl = (entry_price - dist) if side == "LONG" else (entry_price + dist)
-            elif self.cfg.fixed_ratio is not None:
-                raw_sl = (
-                    entry_price * (1.0 - self.cfg.fixed_ratio)
-                    if side == "LONG"
-                    else entry_price * (1.0 + self.cfg.fixed_ratio)
-                )
-        elif self.cfg.mode == "ratio" and self.cfg.fixed_ratio is not None:
-            raw_sl = (
-                entry_price * (1.0 - self.cfg.fixed_ratio)
-                if side == "LONG"
-                else entry_price * (1.0 + self.cfg.fixed_ratio)
-            )
+            elif self.cfg.atr.fallback_distance_from_entry_ratio is not None:
+                fb = self.cfg.atr.fallback_distance_from_entry_ratio
+                raw_sl = (entry_price * (1.0 - fb)) if side == "LONG" else (entry_price * (1.0 + fb))
+        elif self.cfg.mode == "fixed_pct_from_entry":
+            dist_r = self.cfg.fixed_pct_from_entry.distance_from_entry_ratio
+            raw_sl = (entry_price * (1.0 - dist_r)) if side == "LONG" else (entry_price * (1.0 + dist_r))
 
         if raw_sl is None or raw_sl <= 0.0:
             return None

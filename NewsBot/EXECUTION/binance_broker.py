@@ -43,6 +43,7 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         slot_id: str = "default",
         ws_order_client: Optional[BinanceFuturesWsOrderClient] = None,
         stop_calc: Optional[Any] = None,
+        volume_provider: Optional[Callable[[str, float, int], float]] = None,
         runtime_store: Optional[NewsRuntimeStateStore] = None,
         analytics: Optional[Any] = None,
         on_trade_event: Optional[Callable[[str], None]] = None,
@@ -54,6 +55,7 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         self.ws_orders = ws_order_client
         self.exit_manager = exit_manager
         self.stop_calc = stop_calc
+        self.volume_provider = volume_provider
         self.slot_id = str(slot_id)
         self.runtime_store = runtime_store
         self.analytics = analytics
@@ -84,12 +86,14 @@ class BinanceFuturesProdBroker(ExecutionBroker):
 
     def check_virtual_triggers(self, now_ms: Optional[int] = None) -> List[ClosedTrade]:
         ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        vol_win = self.exit_manager.cfg.impulse_exhaustion.volume_window_sec
         closed: List[ClosedTrade] = []
         for sym, pos in list(self.positions.items()):
             px = self._current_exit_price(sym, pos.side, pos.entry_price)
             if px <= 0.0:
                 continue
-            updated_pos, reason = self.exit_manager.evaluate(pos, px, ts_ms)
+            cur_vol = self.volume_provider(sym, vol_win, ts_ms) if self.volume_provider is not None else None
+            updated_pos, reason = self.exit_manager.evaluate(pos, px, ts_ms, current_volume_usd=cur_vol)
             if updated_pos is not pos:
                 self.positions[sym] = updated_pos
                 self._persist_symbol(sym)
@@ -356,6 +360,10 @@ class BinanceFuturesProdBroker(ExecutionBroker):
             entry_fee_usd=entry_fee,
             source_event_id=plan.source_event_id,
             source_feed=plan.source_feed,
+            peak_ts_ms=plan.signal_ts_ms,
+            breakeven_locked=False,
+            peak_volume_usd=0.0,
+            entry_atr=plan.entry_atr,
         )
         self._persist_symbol(sym)
         if self.analytics is not None:

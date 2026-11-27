@@ -207,7 +207,7 @@ class NewsClusterRuntime:
                 warmed = await asyncio.to_thread(slot.stop_calc.refresh_symbols_sync, slot.passport.symbols)
                 self.logger.info(
                     f"[WARMUP][{slot.slot_id}] ATR snapshot ready: {len(warmed)}/{len(slot.passport.symbols)} symbols "
-                    f"(tf={slot.passport.stop_loss.atr_timeframe}, x{slot.passport.stop_loss.atr_multiplier}, refresh={slot.passport.stop_loss.atr_refresh_sec:.0f}s)"
+                    f"(tf={slot.passport.stop_loss.atr.timeframe}, x{slot.passport.stop_loss.atr.multiplier}, refresh={slot.passport.stop_loss.atr.refresh_sec:.0f}s)"
                 )
             await slot.stop_calc.start_background_refresh(slot.passport.symbols)
             if slot.ws_order_client is not None:
@@ -340,6 +340,8 @@ class NewsClusterRuntime:
                 spec_manager=spec_manager,
                 klines_fetcher=lambda s, tf, lim: public_rest.get_klines(s, tf, limit=lim),
             )
+            market_state = RollingMarketState(passport.microstructure_gate.rolling_history_sec)
+            gate = MicrostructureGate(passport.microstructure_gate, market_state, stop_calc=stop_calc)
             api_key_name = str(s_cfg["api_key_name"]).strip()
             api_secret_name = str(s_cfg["api_secret_name"]).strip()
 
@@ -348,6 +350,8 @@ class NewsClusterRuntime:
                 broker = broker_factory(
                     slot_id, passport, spec_manager, exit_mgr, runtime_store, analytics, app_cfg, _on_trade_alert
                 )
+                if hasattr(broker, "volume_provider"):
+                    broker.volume_provider = market_state.get_volume_notional_usd  # type: ignore[attr-defined]
             else:
                 rest_client = BinanceFuturesRestClient(bf_cfg, api_key_name, api_secret_name, transport=rest_transport)
                 ws_client = BinanceFuturesWsOrderClient(bf_cfg, api_key_name, api_secret_name)
@@ -358,6 +362,7 @@ class NewsClusterRuntime:
                     ws_order_client=ws_client,
                     exit_manager=exit_mgr,
                     stop_calc=stop_calc,
+                    volume_provider=market_state.get_volume_notional_usd,
                     start_balance_usd=passport.capital.start_balance_usd,
                     slot_id=str(slot_id),
                     runtime_store=runtime_store,
@@ -365,8 +370,6 @@ class NewsClusterRuntime:
                     on_trade_event=_on_trade_alert,
                 )
 
-            market_state = RollingMarketState(passport.microstructure_gate.rolling_history_sec)
-            gate = MicrostructureGate(passport.microstructure_gate, market_state)
             order_cache = PrecomputedOrderCache(
                 passport.capital,
                 passport.entry_execution,

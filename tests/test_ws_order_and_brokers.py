@@ -11,7 +11,7 @@ from pathlib import Path
 
 from API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
 from API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
-from NewsBot.CORE.config_loader import ExitManagementConfig
+from NewsBot.CORE.config_loader import StrictConfigLoader
 from NewsBot.CORE.models import BookTickerTick, OrderPlan
 from NewsBot.CORE.spec_manager import SpecManager
 from NewsBot.EXECUTION.binance_broker import BinanceFuturesProdBroker
@@ -25,7 +25,9 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 class TestWsOrderAndBrokers(unittest.TestCase):
     def setUp(self) -> None:
         self.spec_mgr = SpecManager.from_cache_file(ROOT_DIR / "NewsBot" / "CACHE" / "specifications.json")
-        self.exit_mgr = ImpulseExitManager(ExitManagementConfig(None, 0.02, 0.008, 900.0))
+        app_cfg = StrictConfigLoader.read_json(ROOT_DIR / "NewsBot" / "CFG" / "app.json")
+        passport = StrictConfigLoader.load_primary_slot_passport(ROOT_DIR / "NewsBot", app_cfg)
+        self.exit_mgr = ImpulseExitManager(passport.exit_management)
         self.bf_cfg = BinanceFuturesConfig(
             base_url="https://fapi.binance.com",
             ws_fapi_url="wss://ws-fapi.binance.com/ws-fapi/v1",

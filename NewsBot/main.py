@@ -111,3 +111,23 @@ if __name__ == "__main__":
 # # 4. Cold-Path аналитика (on-demand):
 # python NewsAnalytics/main.py
 # python NewsAnalytics/main.py --report
+
+
+
+
+
+# # 1. Наглядный X-Ray разбор алгоритма оценки (эталонные кейсы Хуанга/Трампа/фейков):
+# python NewsBot/demo_news_parser.py --mode scenarios
+
+# # 2. То же самое + живые новости за 30 дней (и опционально --tg для вывода в Telegram):
+# python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 15
+
+# # 3. Бэктест интерпретатора новостей на реальных 1m свечах Binance Futures ($20, 2*ATR SL):
+# python NewsBot/news_backtest.py --days 30 --limit 30
+
+
+
+
+# Что оценивало новости в демо — алгоритм или ИИ?
+# Сейчас в impulse_core_v1.json стоит "engine": "rule_lexicon" — это чистый детерминированный алгоритм БЕЗ ИИ (автомат Ахо-Корасика + словари триггеров/бычьих/медвежьих слов + формула confidence / impact).
+# ИИ-движки (onnx_encoder, slm_logit, fast_api) уже написаны как плагины, но не активны, пока вы не подключите локальные веса или ключ Groq/Cerebras.

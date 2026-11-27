@@ -16,6 +16,8 @@ NewsBot/logs/
 NewsPaper/logs/
 NewsAnalytics/data/
 NewsBot/CACHE/ipc/
+NewsBot/CACHE/agg_trades/
+NewsBot/ANALYTICS/REPORTS/
 NewsBot/CFG/runtime/
 NewsPaper/CFG/runtime/
 NewsBot/ANALYTICS/LEDGERS/

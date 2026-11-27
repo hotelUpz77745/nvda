@@ -24,8 +24,8 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
         self.passport = StrictConfigLoader.load_primary_slot_passport(ROOT_DIR / "NewsBot", app_cfg)
         self.spec_mgr = SpecManager.from_cache_file(ROOT_DIR / "NewsBot" / "CACHE" / "specifications.json")
         self.state = RollingMarketState(rolling_history_sec=self.passport.microstructure_gate.rolling_history_sec)
-        self.gate = MicrostructureGate(self.passport.microstructure_gate, self.state)
         self.stop_calc = AtrStopCalculator(self.passport.stop_loss, self.spec_mgr)
+        self.gate = MicrostructureGate(self.passport.microstructure_gate, self.state, stop_calc=self.stop_calc)
         self.cache = PrecomputedOrderCache(
             capital_cfg=self.passport.capital,
             entry_cfg=self.passport.entry_execution,
@@ -66,11 +66,14 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
         self.assertFalse(dec_chase.allowed)
         self.assertIn("ANTI_CHASE", dec_chase.reason)
 
-        # Широкий спред > 0.4% -> WIDE_SPREAD блокировка
-        self.state.on_book_ticker(BookTickerTick("TSLAUSDT", 200.00, 100.0, 202.00, 100.0, t0 + 2000))
-        dec_spread = self.gate.evaluate("TSLAUSDT", "LONG", ev, now_ms=t0 + 2050)
-        self.assertFalse(dec_spread.allowed)
-        self.assertIn("WIDE_SPREAD", dec_spread.reason)
+        # ATR-нормированный Анти-FOMO: ATR=0.50 -> лимит 2.0*ATR=1.00; ход +1.50 за 20с -> ANTI_CHASE_ATR
+        self.stop_calc.set_atr("TSLAUSDT", 0.50)
+        self.state.on_book_ticker(BookTickerTick("TSLAUSDT", 200.00, 100.0, 200.10, 100.0, t0))
+        self.state.on_book_ticker(BookTickerTick("TSLAUSDT", 201.50, 100.0, 201.60, 100.0, t0 + 20_000))
+        ev2 = NewsEvent("e2", "tree_news", "db", "Tesla deliveries", "", None, t0 + 19_500, t0 + 20_000)
+        dec_atr = self.gate.evaluate("TSLAUSDT", "LONG", ev2, now_ms=t0 + 20_050)
+        self.assertFalse(dec_atr.allowed)
+        self.assertIn("ANTI_CHASE_ATR", dec_atr.reason)
 
     def test_gate_cooldown_and_stale_event(self) -> None:
         t0 = 1_700_000_000_000
@@ -98,9 +101,9 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
         self.assertIsNotNone(long_tpl)
         self.assertIsNotNone(short_tpl)
         assert long_tpl is not None and short_tpl is not None
-        self.assertEqual(long_tpl.order_type, "LIMIT_IOC")
-        self.assertGreater(long_tpl.limit_price or 0.0, tick.ask_price)
-        self.assertLess(short_tpl.limit_price or 0.0, tick.bid_price)
+        self.assertEqual(long_tpl.order_type, "MARKET")
+        self.assertIsNone(long_tpl.limit_price)
+        self.assertAlmostEqual(long_tpl.entry_atr or 0.0, 1.50)
         # $20 / 166.40 = 0.12
         self.assertAlmostEqual(long_tpl.qty, 0.12)
         self.assertEqual(long_tpl.qty_str, "0.12")

@@ -160,6 +160,29 @@ class BinanceFuturesRestClient:
         data = self._request("GET", "/fapi/v1/klines", params=params, signed=False)
         return data if isinstance(data, list) else []
 
+    def get_agg_trades(
+        self,
+        symbol: str,
+        start_time_ms: Optional[int] = None,
+        end_time_ms: Optional[int] = None,
+        from_id: Optional[int] = None,
+        limit: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """GET /fapi/v1/aggTrades (реальные тиковые сделки Binance Futures для точного бэктеста)."""
+        params: Dict[str, Any] = {
+            "symbol": symbol.upper().strip(),
+            "limit": min(1000, max(1, int(limit))),
+        }
+        if from_id is not None:
+            params["fromId"] = int(from_id)
+        else:
+            if start_time_ms is not None:
+                params["startTime"] = int(start_time_ms)
+            if end_time_ms is not None:
+                params["endTime"] = int(end_time_ms)
+        data = self._request("GET", "/fapi/v1/aggTrades", params=params, signed=False)
+        return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
     def get_all_ticker_prices(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/fapi/v1/ticker/price", signed=False)
         return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []

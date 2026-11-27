@@ -200,6 +200,7 @@ class NewsTradingOrchestrator:
             source_event_id=event.event_id,
             source_feed=event.source,
             hot_path_latency_ms=hot_ms,
+            entry_atr=tpl.entry_atr,
         )
 
         # 6. Отправка в ExecutionBroker

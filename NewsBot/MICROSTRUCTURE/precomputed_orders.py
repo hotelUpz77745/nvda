@@ -70,6 +70,7 @@ class PrecomputedOrderCache:
         sl_px: Optional[float] = (
             self.stop_calc.calculate_stop_loss(symbol, side, ref_price) if self.stop_calc is not None else None
         )
+        entry_atr: Optional[float] = self.stop_calc.get_atr(symbol) if self.stop_calc is not None else None
 
         tp_px: Optional[float] = None
         if self.exit_cfg.take_profit_ratio is not None:
@@ -93,6 +94,7 @@ class PrecomputedOrderCache:
             stop_loss=sl_px,
             take_profit=tp_px,
             updated_ts_ms=ts_ms,
+            entry_atr=entry_atr,
         )
 
     def update_from_tick(self, tick: BookTickerTick, equity_usd: float) -> None:

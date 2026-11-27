@@ -50,6 +50,14 @@
 ### ADR-004: Вынос общего `API/` на верхний уровень
 - Пакет `API/` (`BINANCE/`, `IPC/`, `env_loader.py`) вынесен из `NewsBot/API/` в корень проекта на один уровень с `NewsBot/`, `NewsPaper/` и `NewsAnalytics/`, так как транспорт и Master/Slave IPC используются всеми процессами кластера.
 
+### ADR-005: План и статус апгрейда v2 (SSOT выходов, 5-слойный ImpulseExit, aggTrades бэктест)
+- **SSOT правил входа/выхода:** `stop_loss` перенесён в паспорт стратегии (`NewsBot/CFG/strategies/impulse_core_v1.json`) в чистом вложенном формате по аналогии с `sizing` (`mode` + отдельные блоки `atr` и `fixed_pct_from_entry`). В `app.json["active_strategies"]` остаются только капитал, `$20` сайзинг, ключи и пул символов.
+- **Простой вход и отключение стаканных гейтов:** по умолчанию `order_type = "MARKET"` (`LIMIT_IOC` сохраняется как опция); стаканные проверки (`max_spread_ratio`, `min_top_book_notional_usd`) выключены флагом `orderbook_guards_enabled: false` в PROD, PAPER и бэктесте (Анти-FOMO и кулдаун включены).
+- **2 уровня защиты от дублей (PROD + PAPER + Backtest):** очистка суффикса издателя + семантический отпечаток в `EventDeduplicator` + пост-входной `symbol_cooldown_sec`.
+- **5-слойный виртуальный `ImpulseExitManager` (0 физических ордеров на бирже):** `2*ATR SL` (из прогретого кэша 15m свечей, обновление раз в 15 мин) → `Breakeven Lock` → `Early No-Follow-Through` → `IMPULSE_STALL` & `VOLUME_EXHAUSTION` → `Trailing Stop` с шагом `max(mult * ATR, fix_val)` (`mult=1.0`, `fix_val=2%`) → `MaxHold`.
+- **ATR-нормированный Анти-FOMO:** дополнительная проверка в `MicrostructureGate` (`max_chase_atr_multiplier = 2.0`).
+- **Тиковый `aggTrades` бэктест (по образцу `HRON_3`):** `API/BINANCE/historical_agg_trades.py` + `NewsBot/news_backtest.py` с локальным кэшем тиков, сводной таблицей и сохранением отчётов в `NewsBot/ANALYTICS/REPORTS/`.
+
 ---
 
 ## 3. Шпаргалка команд запуска (из корня `NVDA/`)
@@ -83,3 +91,6 @@ python -m unittest discover -s tests -v
 
 
 
+Что оценивало новости в демо — алгоритм или ИИ?
+Сейчас в impulse_core_v1.json стоит "engine": "rule_lexicon" — это чистый детерминированный алгоритм БЕЗ ИИ (автомат Ахо-Корасика + словари триггеров/бычьих/медвежьих слов + формула confidence / impact).
+ИИ-движки (onnx_encoder, slm_logit, fast_api) уже написаны как плагины, но не активны, пока вы не подключите локальные веса или ключ Groq/Cerebras.

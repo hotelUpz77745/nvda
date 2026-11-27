@@ -1,5 +1,5 @@
 # Path: NewsBot/INGESTION/deduplicator.py
-# Role: Сверхбыстрый кольцевой дедупликатор новостей (< 0.05 мс; первым пришёл — победил)
+# Role: Двухуровневый кольцевой дедупликатор новостей (ID + URL + текст без суффикса издателя + семантические токены)
 
 from __future__ import annotations
 
@@ -13,14 +13,23 @@ from NewsBot.CORE.models import NewsEvent
 
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
+_PUBLISHER_SUFFIX_RE = re.compile(r"\s+(?:-|–|—|\|)\s+[^-–—|]{2,40}$")
+_STOP_WORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "into", "over", "after",
+        "amid", "news", "breaking", "urgent", "report", "says", "said", "will", "have",
+        "has", "been", "were", "about", "stock", "shares", "price", "market", "today",
+    }
+)
 
 
 class EventDeduplicator:
     """
-    Кольцевой буфер дедупликации по трём независимым ключам:
+    Уровень 1 защиты от дублей и перепечаток разными СМИ (< 0.1 мс):
     1. Внешний event_id (в рамках источника);
-    2. Нормализованный URL (без query-трекеров utm_*);
-    3. Хэш нормализованного текста (title + body) для отсечения дублей с разных фидов.
+    2. Нормализованный URL (без utm_*);
+    3. Хэш заголовка/текста после очистки суффикса издателя ('- CNBC', '- Axios', '- WSJ', '| Reuters');
+    4. Семантический токен-отпечаток значимых слов заголовка (ловит перепечатки с перестановкой слов).
     """
 
     def __init__(
@@ -54,10 +63,26 @@ class EventDeduplicator:
         return cleaned.rstrip("/")
 
     @staticmethod
-    def normalize_text(text: str) -> str:
-        lowered = text.lower()
+    def strip_publisher_suffix(title: str) -> str:
+        return _PUBLISHER_SUFFIX_RE.sub("", title.strip()).strip()
+
+    @classmethod
+    def normalize_text(cls, text: str) -> str:
+        cleaned = cls.strip_publisher_suffix(text)
+        lowered = cleaned.lower()
         stripped = _NON_ALNUM_RE.sub(" ", lowered)
         return _WS_RE.sub(" ", stripped).strip()
+
+    @classmethod
+    def build_semantic_topic_key(cls, title: str) -> Optional[str]:
+        """Строит канонический ключ из отсортированных значимых слов заголовка (>= 3 символов)."""
+        norm = cls.normalize_text(title)
+        if not norm:
+            return None
+        tokens = sorted({tok for tok in norm.split() if len(tok) >= 3 and tok not in _STOP_WORDS})
+        if len(tokens) < 3:
+            return None
+        return " ".join(tokens[:8])
 
     def build_fingerprints(self, event: NewsEvent) -> List[str]:
         keys: List[str] = []
@@ -67,9 +92,12 @@ class EventDeduplicator:
             norm_url = self.normalize_url(event.url)
             if norm_url:
                 keys.append(f"url:{self._blake_hex(norm_url)}")
-        norm_text = self.normalize_text(event.combined_text)
-        if norm_text:
-            keys.append(f"txt:{self._blake_hex(norm_text)}")
+        clean_title = self.normalize_text(event.title or event.body)
+        if clean_title:
+            keys.append(f"ttl:{self._blake_hex(clean_title)}")
+        topic_key = self.build_semantic_topic_key(event.title or event.body)
+        if topic_key:
+            keys.append(f"sem:{self._blake_hex(topic_key)}")
         return keys
 
     def _evict_expired(self, now_mono: float) -> None:
@@ -80,7 +108,7 @@ class EventDeduplicator:
                 del self._seen[key]
 
     def is_duplicate(self, event: NewsEvent) -> bool:
-        """Возвращает True если событие уже встречалось, иначе регистрирует его и возвращает False."""
+        """Возвращает True если событие (или его перепечатка) уже встречалось, иначе регистрирует его."""
         self.total_checked += 1
         now_mono = self._now_fn()
         self._evict_expired(now_mono)
