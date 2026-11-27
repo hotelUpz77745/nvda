@@ -30,7 +30,7 @@ class TestConfigAndSSOT(unittest.TestCase):
         self.assertIn("NVDAUSDT", prod_passport.symbols)
         self.assertIn("TSLAUSDT", prod_passport.symbols)
         self.assertIn("TRUMPUSDT", prod_passport.symbols)
-        self.assertIn("BTCUSDT", prod_passport.symbols)
+        self.assertNotIn("BTCUSDT", prod_passport.symbols)
         self.assertEqual(prod_passport.entry_execution.order_type, "MARKET")
         self.assertFalse(prod_passport.microstructure_gate.orderbook_guards_enabled)
         self.assertEqual(prod_passport.stop_loss.mode, "atr")

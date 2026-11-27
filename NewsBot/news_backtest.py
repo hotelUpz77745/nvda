@@ -418,6 +418,42 @@ def _build_breaking_tape_events() -> List[NewsEvent]:
             "Nvidia board reinstates Jensen Huang as CEO.",
             None, (), ("NVDAUSDT",),
         ),
+        (
+            "brk_trump_tariff_dump", "truth_social", "realDonaldTrump", "2026-11-20T15:00:00Z",
+            "BREAKING: President Trump imposes tariffs on China and EU trading partners",
+            "White House announces new tariff hike; risk assets and TRUMP token react sharply.",
+            None, (), ("TRUMPUSDT",),
+        ),
+        (
+            "brk_mstr_tariff_dump", "synoptic_ws", "Reuters", "2026-11-20T15:00:30Z",
+            "BREAKING: MicroStrategy faces sharp selloff deepens amid Trump tariff threat",
+            "Strategy Inc (MSTR) bitcoin treasury proxy drops on tariff shock.",
+            None, (), ("MSTRUSDT",),
+        ),
+        (
+            "brk_trump_reversal_rally", "truth_social", "realDonaldTrump", "2026-11-23T13:55:00Z",
+            "BREAKING: President Trump pauses tariffs and backs crypto strategic reserve exemption",
+            "White House signals tariff pause and strategic reserve support.",
+            None, (), ("TRUMPUSDT",),
+        ),
+        (
+            "brk_mstr_rally", "tree_news_ws", "Bloomberg", "2026-11-23T13:55:10Z",
+            "BREAKING: MicroStrategy Strategy Inc announces acquired bitcoin strategic reserve expansion",
+            "Michael Saylor confirms Strategy Inc purchases bitcoin alongside market reversal.",
+            None, (), ("MSTRUSDT",),
+        ),
+        (
+            "brk_doge_rally", "tree_news_ws", "XWire", "2026-11-23T13:55:15Z",
+            "BREAKING: Elon Musk signals Dogecoin X Payments partnership exemption approved",
+            "Dogecoin spikes on X Payments and macro risk-on reversal.",
+            None, (), ("DOGEUSDT",),
+        ),
+        (
+            "brk_tsla_rally", "synoptic_ws", "Reuters", "2026-11-23T14:00:00Z",
+            "BREAKING: Tesla Elon Musk raises guidance on Cybercab robotaxi record deliveries",
+            "Tesla beats estimates and raises guidance for December Cybercab deliveries.",
+            None, (), ("TSLAUSDT",),
+        ),
     ]
     out: List[NewsEvent] = []
     for eid, src, auth, ts_iso, title, body, form, items, syms in raw:

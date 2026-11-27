@@ -236,10 +236,10 @@
       "_desc_activation_atr_multiplier": "Множитель ATR для активации трейлинга: дистанция = max(mult * ATR, activation_fixed_ratio * entry) (1.0)",
       "activation_fixed_ratio": 0.02,
       "_desc_activation_fixed_ratio": "Минимальная фиксированная дистанция активации трейлинга как доля от 1 (0.02 = +2.00%)",
-      "callback_atr_multiplier": 1.0,
-      "_desc_callback_atr_multiplier": "Множитель ATR для отката трейлинга от пика: шаг = max(mult * ATR, callback_fixed_ratio * peak) (1.0)",
-      "callback_fixed_ratio": 0.008,
-      "_desc_callback_fixed_ratio": "Минимальный фиксированный шаг отката трейлинга как доля от 1 (0.008 = 0.80%)"
+      "callback_atr_multiplier": 1.5,
+      "_desc_callback_atr_multiplier": "Множитель ATR для отката трейлинга от пика: шаг = max(mult * ATR, callback_fixed_ratio * peak) (1.5)",
+      "callback_fixed_ratio": 0.02,
+      "_desc_callback_fixed_ratio": "Минимальный фиксированный шаг отката трейлинга как доля от 1 (0.02 = 2.00%)"
     },
     "max_hold_sec": 900.0,
     "_desc_max_hold_sec": "Жёсткий потолок времени удержания импульсной позиции в секундах (900.0 = 15 мин; null = без лимита)"

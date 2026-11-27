@@ -109,12 +109,12 @@ class TestHotPathE2EAndPaper(unittest.TestCase):
             self.assertEqual(broker.check_virtual_triggers(now_ms=now[0]), [])
 
             now[0] += 10_000
-            orch.on_book_ticker(BookTickerTick("NVDAUSDT", 164.80, 100.0, 164.90, 100.0, now[0]))
+            orch.on_book_ticker(BookTickerTick("NVDAUSDT", 162.50, 100.0, 162.60, 100.0, now[0]))
             closed = broker.check_virtual_triggers(now_ms=now[0])
             self.assertEqual(len(closed), 1)
             self.assertEqual(closed[0].exit_reason, "TRAILING_STOP")
-            # При сайзе $20 (+22% движения) чистый профит > $4.0
-            self.assertGreater(closed[0].net_pnl_usd, 4.0)
+            # При сайзе $20 (+20% движения) чистый профит > $3.5
+            self.assertGreater(closed[0].net_pnl_usd, 3.5)
 
 
 if __name__ == "__main__":
