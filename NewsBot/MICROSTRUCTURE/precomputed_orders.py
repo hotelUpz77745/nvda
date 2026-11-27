@@ -1,0 +1,123 @@
+# Path: NewsBot/MICROSTRUCTURE/precomputed_orders.py
+# Role: Кэш предрасчитанных заготовок ордеров в памяти (< 0.1 мс на извлечение в Hot Path)
+
+from __future__ import annotations
+
+from typing import Dict, Optional, Tuple
+
+from NewsBot.CORE.config_loader import (
+    CapitalConfig,
+    EntryExecutionConfig,
+    ExitManagementConfig,
+)
+from NewsBot.CORE.models import BookTickerTick, PreparedOrderTemplate, SideType
+from NewsBot.CORE.spec_manager import SpecManager, format_decimal_str
+
+
+class PrecomputedOrderCache:
+    """
+    Обновляется в фоне на каждый @bookTicker по символам вочлиста:
+    - заранее считает qty с учётом SpecManager.step_size / min_notional_usd;
+    - заранее считает защитную limit_price для LIMIT_IOC (ask*(1+cap) / bid*(1-cap));
+    - заранее форматирует десятичные строки для мгновенной отправки в Binance WS API (< 0.1 мс).
+    """
+
+    def __init__(
+        self,
+        capital_cfg: CapitalConfig,
+        entry_cfg: EntryExecutionConfig,
+        exit_cfg: ExitManagementConfig,
+        spec_manager: SpecManager,
+    ):
+        self.capital_cfg = capital_cfg
+        self.entry_cfg = entry_cfg
+        self.exit_cfg = exit_cfg
+        self.spec_manager = spec_manager
+        self._templates: Dict[str, Tuple[Optional[PreparedOrderTemplate], Optional[PreparedOrderTemplate]]] = {}
+
+    def _target_notional_usd(self, equity_usd: float) -> float:
+        if self.capital_cfg.sizing_mode == "reinvest":
+            return max(0.0, float(equity_usd) * self.capital_cfg.reinvest_notional_equity_ratio)
+        return max(0.0, float(self.capital_cfg.fixed_notional_usd))
+
+    def _build_side_template(
+        self,
+        symbol: str,
+        side: SideType,
+        ref_price: float,
+        notional_usd: float,
+        ts_ms: int,
+    ) -> Optional[PreparedOrderTemplate]:
+        if ref_price <= 0.0 or notional_usd <= 0.0:
+            return None
+        raw_qty = notional_usd / ref_price
+        qty = self.spec_manager.round_qty(symbol, raw_qty)
+        if qty <= 0.0 or not self.spec_manager.check_min_notional(symbol, qty, ref_price):
+            return None
+
+        cap = self.entry_cfg.ioc_slippage_cap_ratio
+        limit_px: Optional[float] = None
+        limit_px_str: Optional[str] = None
+        if self.entry_cfg.order_type == "LIMIT_IOC":
+            raw_limit = ref_price * (1.0 + cap) if side == "LONG" else ref_price * (1.0 - cap)
+            limit_px = self.spec_manager.round_price(symbol, raw_limit)
+            limit_px_str = format_decimal_str(limit_px)
+
+        sl_px: Optional[float] = None
+        if self.exit_cfg.stop_loss_ratio is not None:
+            raw_sl = (
+                ref_price * (1.0 - self.exit_cfg.stop_loss_ratio)
+                if side == "LONG"
+                else ref_price * (1.0 + self.exit_cfg.stop_loss_ratio)
+            )
+            sl_px = self.spec_manager.round_price(symbol, raw_sl)
+
+        tp_px: Optional[float] = None
+        if self.exit_cfg.take_profit_ratio is not None:
+            raw_tp = (
+                ref_price * (1.0 + self.exit_cfg.take_profit_ratio)
+                if side == "LONG"
+                else ref_price * (1.0 - self.exit_cfg.take_profit_ratio)
+            )
+            tp_px = self.spec_manager.round_price(symbol, raw_tp)
+
+        return PreparedOrderTemplate(
+            symbol=symbol,
+            side=side,
+            binance_side="BUY" if side == "LONG" else "SELL",
+            order_type=self.entry_cfg.order_type,
+            qty=qty,
+            qty_str=format_decimal_str(qty),
+            limit_price=limit_px,
+            limit_price_str=limit_px_str,
+            ref_price=ref_price,
+            stop_loss=sl_px,
+            take_profit=tp_px,
+            updated_ts_ms=ts_ms,
+        )
+
+    def update_from_tick(self, tick: BookTickerTick, equity_usd: float) -> None:
+        sym = tick.symbol.upper().strip()
+        if not self.spec_manager.has_spec(sym):
+            return
+        notional = self._target_notional_usd(equity_usd)
+        long_tpl = self._build_side_template(sym, "LONG", tick.ask_price, notional, tick.event_time_ms)
+        short_tpl = self._build_side_template(sym, "SHORT", tick.bid_price, notional, tick.event_time_ms)
+        self._templates[sym] = (long_tpl, short_tpl)
+
+    def get_ready_template(
+        self,
+        symbol: str,
+        side: SideType,
+        now_ms: int,
+        max_quote_age_ms: int,
+    ) -> Optional[PreparedOrderTemplate]:
+        pair = self._templates.get(symbol.upper().strip())
+        if pair is None:
+            return None
+        tpl = pair[0] if side == "LONG" else pair[1]
+        if tpl is None:
+            return None
+        if (int(now_ms) - int(tpl.updated_ts_ms)) > int(max_quote_age_ms):
+            return None
+        return tpl
