@@ -234,12 +234,12 @@
           "_desc_notional_usd": "Фиксированный notional 1 импульсного входа в USDT (20.0 = $20)"
         },
         "risk_parity_atr": {
-          "risk_per_trade_usd": 5.0,
-          "_desc_risk_per_trade_usd": "Фиксированный денежный риск на 1 сделку при срабатывании стопа в USDT (5.0 = риск $5 на сделку)",
-          "min_notional_usd": 10.0,
-          "_desc_min_notional_usd": "Нижний потолок notional при ATR Risk-Parity в USDT (10.0 = $10)",
-          "max_notional_usd": 500.0,
-          "_desc_max_notional_usd": "Верхний потолок notional при ATR Risk-Parity в USDT (500.0 = $500)"
+          "risk_per_trade_usd": 25.0,
+          "_desc_risk_per_trade_usd": "Оптимум риска на 1 сделку при срабатывании 2*ATR SL в USDT (25.0 = 2.5% от $1,000; серия из 4 стопов = -10%)",
+          "min_notional_usd": 20.0,
+          "_desc_min_notional_usd": "Нижний потолок notional при ATR Risk-Parity в USDT (20.0 = $20)",
+          "max_notional_usd": 2000.0,
+          "_desc_max_notional_usd": "Верхний потолок notional при ATR Risk-Parity в USDT (2000.0 = $2,000; при >= $1,000 срабатывает Auto-IOC)"
         }
       },
       "symbols": [

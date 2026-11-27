@@ -131,3 +131,10 @@ if __name__ == "__main__":
 # Что оценивало новости в демо — алгоритм или ИИ?
 # Сейчас в impulse_core_v1.json стоит "engine": "rule_lexicon" — это чистый детерминированный алгоритм БЕЗ ИИ (автомат Ахо-Корасика + словари триггеров/бычьих/медвежьих слов + формула confidence / impact).
 # ИИ-движки (onnx_encoder, slm_logit, fast_api) уже написаны как плагины, но не активны, пока вы не подключите локальные веса или ключ Groq/Cerebras.
+
+
+
+
+# python NewsBot/news_backtest.py --mode stress --notional 200
+# python NewsBot/news_backtest.py --mode stress --sizing-mode risk_parity_atr
+# python NewsPaper/main.py

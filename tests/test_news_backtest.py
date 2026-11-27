@@ -72,8 +72,8 @@ class TestNewsBacktest(unittest.TestCase):
                     (t0 - 10_000, 100.0, 10.0, False),
                     (t0, 100.0, 20.0, False),
                     (t0 + 10_000, 103.5, 50.0, False),   # +3.5% -> BE + trailing active
-                    (t0 + 20_000, 105.0, 60.0, False),   # peak 105.0
-                    (t0 + 30_000, 102.0, 30.0, True),    # pullback 3.0 > max(2.5*ATR=2.5, 2.625) -> TRAILING_STOP
+                    (t0 + 20_000, 106.0, 60.0, False),   # peak 106.0 (+6%)
+                    (t0 + 30_000, 101.2, 30.0, True),    # pullback 4.8 > max(2.5*ATR=2.5, 4.24) -> TRAILING_STOP
                     (t0 + 60_000, 104.0, 10.0, False),   # тик для ev_cd (который попадёт под COOLDOWN)
                     (t0 + 900_000, 104.2, 10.0, False),
                 ]

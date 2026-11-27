@@ -194,7 +194,7 @@
       "_desc_start_balance_usd": "Стартовый виртуальный баланс бумажного бота в USDT (1000.0 = $1,000)",
       "max_open_positions": 3,
       "sizing": {
-        "mode": "fixed",
+        "mode": "risk_parity_atr",
         "leverage_display": 10,
         "reinvest": {
           "notional_equity_ratio": 0.02
@@ -203,9 +203,9 @@
           "notional_usd": 20.0
         },
         "risk_parity_atr": {
-          "risk_per_trade_usd": 5.0,
-          "min_notional_usd": 10.0,
-          "max_notional_usd": 500.0
+          "risk_per_trade_usd": 25.0,
+          "min_notional_usd": 20.0,
+          "max_notional_usd": 2000.0
         }
       },
       "symbols": [

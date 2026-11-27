@@ -114,10 +114,10 @@ class TestWsOrderAndBrokers(unittest.TestCase):
             self.assertTrue(asyncio.run(paper.submit_entry_order(plan_ok)))
             self.assertTrue(paper.has_open_position("NVDAUSDT"))
 
-            # Спайк +5% и откат > 2.5% -> TRAILING_STOP с профитом
+            # Спайк +5% и откат > 4.0% -> TRAILING_STOP с профитом
             paper.on_book_ticker(BookTickerTick("NVDAUSDT", 175.00, 50.0, 175.10, 50.0, 5000))
             self.assertEqual(paper.check_virtual_triggers(now_ms=5000), [])
-            paper.on_book_ticker(BookTickerTick("NVDAUSDT", 170.00, 50.0, 170.10, 50.0, 6000))
+            paper.on_book_ticker(BookTickerTick("NVDAUSDT", 167.50, 50.0, 167.60, 50.0, 6000))
             closed = paper.check_virtual_triggers(now_ms=6000)
             self.assertEqual(len(closed), 1)
             self.assertEqual(closed[0].exit_reason, "TRAILING_STOP")
