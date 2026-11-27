@@ -1,0 +1,169 @@
+# Path: NewsBot/INGESTION/synoptic_feed.py
+# Role: WebSocket-адаптер Synoptic (единый стрим соцсетей, пресс-релизов и новостных лент)
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import datetime
+import os
+import random
+import socket
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+import aiohttp
+
+from NewsBot.c_log import UnifiedLogger
+from NewsBot.CORE.fast_json import loads_json
+from NewsBot.CORE.models import NewsEvent
+from NewsBot.INGESTION.base_feed import BaseNewsFeed, NewsCallbackFn, is_placeholder_secret
+
+
+@dataclass(frozen=True, slots=True)
+class SynopticConfig:
+    enabled: bool
+    ws_url: str
+    api_key_env: str
+    ping_sec: float
+    reconnect_min_sec: float
+    reconnect_max_sec: float
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> "SynopticConfig":
+        return cls(
+            enabled=bool(raw["enabled"]),
+            ws_url=str(raw["ws_url"]).strip(),
+            api_key_env=str(raw["api_key_env"]).strip(),
+            ping_sec=float(raw["ping_sec"]),
+            reconnect_min_sec=float(raw["reconnect_min_sec"]),
+            reconnect_max_sec=float(raw["reconnect_max_sec"]),
+        )
+
+
+def _parse_iso_or_ms(value: Any, fallback_ms: int) -> int:
+    if value is None:
+        return fallback_ms
+    if isinstance(value, (int, float)):
+        v = int(value)
+        return v * 1000 if v < 10_000_000_000 else v
+    if isinstance(value, str):
+        s = value.strip()
+        if s.isdigit():
+            v = int(s)
+            return v * 1000 if v < 10_000_000_000 else v
+        try:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return int(dt.timestamp() * 1000)
+        except ValueError:
+            return fallback_ms
+    return fallback_ms
+
+
+class SynopticWsFeed(BaseNewsFeed):
+    """Адаптер WebSocket-потока Synoptic (поддерживает превью и платные тиры)."""
+
+    def __init__(self, cfg: SynopticConfig, api_key: Optional[str] = None):
+        super().__init__(feed_name="synoptic")
+        self.cfg = cfg
+        self.api_key: str = api_key if api_key is not None else os.environ.get(cfg.api_key_env, "")
+        self.logger = UnifiedLogger("SynopticWsFeed")
+        self._session: Optional[aiohttp.ClientSession] = None
+
+    @staticmethod
+    def parse_payload(payload: Any, recv_ts_ms: Optional[int] = None) -> Optional[NewsEvent]:
+        if not isinstance(payload, dict):
+            return None
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        title = str(data.get("title") or data.get("headline") or "").strip()
+        body = str(data.get("text") or data.get("body") or data.get("content") or "").strip()
+        if not title and not body:
+            return None
+        now_ms = int(recv_ts_ms) if recv_ts_ms is not None else int(time.time() * 1000)
+        src_ts_ms = _parse_iso_or_ms(
+            data.get("publishedAt") or data.get("timestamp") or data.get("createdAt"),
+            fallback_ms=now_ms,
+        )
+        ev_id = str(data.get("id") or data.get("eventId") or f"syn_{src_ts_ms}")
+        url = str(data.get("url") or data.get("link") or "").strip() or None
+        author = str(data.get("author") or data.get("streamName") or data.get("source") or "").strip() or None
+        tickers = data.get("tickers")
+        raw_syms = tuple(
+            f"{str(t).upper().strip().replace('USDT', '')}USDT"
+            for t in (tickers if isinstance(tickers, list) else [])
+            if isinstance(t, str) and t.strip()
+        )
+        return NewsEvent(
+            event_id=ev_id,
+            source="synoptic",
+            author=author,
+            title=title,
+            body=body,
+            url=url,
+            source_ts_ms=src_ts_ms,
+            recv_ts_ms=now_ms,
+            raw_symbols=raw_syms,
+        )
+
+    async def run(self, on_event: NewsCallbackFn) -> None:
+        if not self.cfg.enabled:
+            return
+        if is_placeholder_secret(self.api_key):
+            self.logger.warning(
+                f"[SYNOPTIC] Ключ {self.cfg.api_key_env} не задан (заглушка). Подключение пропущено."
+            )
+            return
+
+        connector = aiohttp.TCPConnector(family=socket.AF_INET, ttl_dns_cache=300)
+        self._session = aiohttp.ClientSession(connector=connector)
+        backoff = self.cfg.reconnect_min_sec
+        sep = "&" if "?" in self.cfg.ws_url else "?"
+        url = f"{self.cfg.ws_url}{sep}apiKey={self.api_key}"
+
+        try:
+            while not self._stop.is_set():
+                try:
+                    async with self._session.ws_connect(
+                        url,
+                        autoping=True,
+                        heartbeat=self.cfg.ping_sec,
+                        receive_timeout=self.cfg.ping_sec * 3.0,
+                        max_msg_size=0,
+                    ) as ws:
+                        self._connected = True
+                        backoff = self.cfg.reconnect_min_sec
+                        self.logger.info("[SYNOPTIC] Connected to WS stream")
+                        async for msg in ws:
+                            if self._stop.is_set():
+                                break
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                recv_ms = int(time.time() * 1000)
+                                try:
+                                    payload = loads_json(msg.data)
+                                except Exception:
+                                    continue
+                                ev = self.parse_payload(payload, recv_ts_ms=recv_ms)
+                                if ev is not None:
+                                    self.events_emitted += 1
+                                    await on_event(ev)
+                            elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED):
+                                break
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
+                    self._connected = False
+                    self.logger.warning(f"[SYNOPTIC] Reconnecting in {backoff:.1f}s: {exc}")
+                    jitter = backoff * (0.7 + random.random() * 0.6)
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.sleep(min(self.cfg.reconnect_max_sec, jitter))
+                    backoff = min(self.cfg.reconnect_max_sec, backoff * 1.7)
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        await super().aclose()
+        if self._session is not None and not self._session.closed:
+            with contextlib.suppress(Exception):
+                await self._session.close()
+        self._session = None

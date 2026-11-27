@@ -1,0 +1,130 @@
+# Path: tests/test_ingestion_dedup.py
+# Role: Тесты домена INGESTION: дедупликация гонки фидов, парсинг Tree/Synoptic/SEC 8-K/TruthSocial
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+
+from NewsBot.CORE.models import NewsEvent
+from NewsBot.INGESTION.deduplicator import EventDeduplicator
+from NewsBot.INGESTION.feed_hub import MultiFeedIngestionHub
+from NewsBot.INGESTION.replay_mock_feed import ReplayMockFeed
+from NewsBot.INGESTION.sec_edgar_feed import SecEdgarConfig, SecEdgarFeed
+from NewsBot.INGESTION.synoptic_feed import SynopticWsFeed
+from NewsBot.INGESTION.tree_news_feed import TreeNewsWsFeed
+from NewsBot.INGESTION.truth_social_feed import TruthSocialPollerFeed
+
+SAMPLE_EDGAR_ATOM = """<?xml version="1.0" encoding="ISO-8859-1" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>8-K - NVIDIA CORP (0001045810) (Filer)</title>
+    <link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1045810/000104581026000012-index.htm"/>
+    <summary type="html">Item 5.02 Departure of Directors or Certain Officers; Jensen Huang reinstated as CEO</summary>
+    <updated>2026-11-27T01:00:00-05:00</updated>
+    <id>urn:tag:sec.gov,2008:accession-number=0001045810-26-000012</id>
+  </entry>
+</feed>
+"""
+
+
+class TestIngestionAndDedup(unittest.TestCase):
+    def test_deduplicator_first_wins_across_different_feeds(self) -> None:
+        clock = [100.0]
+        dedup = EventDeduplicator(ring_size=100, ttl_sec=60.0, now_fn=lambda: clock[0])
+
+        ev1 = NewsEvent(
+            event_id="tree_1",
+            source="tree_news",
+            author="Bloomberg",
+            title="NVIDIA reinstates Jensen Huang as CEO!",
+            body="",
+            url="https://example.com/nvda-ceo?utm_source=twitter",
+            source_ts_ms=1700000000000,
+            recv_ts_ms=1700000000100,
+        )
+        ev2_same_text = NewsEvent(
+            event_id="syn_999",
+            source="synoptic",
+            author="Reuters",
+            title="Nvidia reinstates Jensen Huang as CEO",
+            body="",
+            url="https://other.com/news",
+            source_ts_ms=1700000000050,
+            recv_ts_ms=1700000000300,
+        )
+        ev3_same_url = NewsEvent(
+            event_id="syn_1000",
+            source="synoptic",
+            author="Reuters",
+            title="Different headline text",
+            body="",
+            url="https://example.com/nvda-ceo?utm_source=web",
+            source_ts_ms=1700000000060,
+            recv_ts_ms=1700000000400,
+        )
+
+        self.assertFalse(dedup.is_duplicate(ev1))
+        self.assertTrue(dedup.is_duplicate(ev2_same_text))
+        self.assertTrue(dedup.is_duplicate(ev3_same_url))
+
+        clock[0] = 170.0
+        self.assertFalse(dedup.is_duplicate(ev1))
+
+    def test_parsers_tree_synoptic_sec_truth_social(self) -> None:
+        tree_ev = TreeNewsWsFeed.parse_payload(
+            {"_id": "t1", "title": "NVDA CEO returns", "url": "https://x.com/1", "time": 1700000000, "coin": "NVDA"}
+        )
+        self.assertIsNotNone(tree_ev)
+        assert tree_ev is not None
+        self.assertEqual(tree_ev.source_ts_ms, 1700000000000)
+        self.assertIn("NVDAUSDT", tree_ev.raw_symbols)
+
+        syn_ev = SynopticWsFeed.parse_payload(
+            {"data": {"id": "s1", "headline": "Trump pauses tariffs", "publishedAt": "2026-11-27T00:00:00Z", "tickers": ["TRUMP"]}}
+        )
+        self.assertIsNotNone(syn_ev)
+        assert syn_ev is not None
+        self.assertIn("TRUMPUSDT", syn_ev.raw_symbols)
+
+        sec_cfg = SecEdgarConfig(True, False, "", "SEC_API_KEY", "", "SEC_EDGAR_USER_AGENT", 3.0, 5.0)
+        sec_feed = SecEdgarFeed(sec_cfg, cik_to_symbol={"0001045810": "NVDAUSDT"})
+        sec_events = sec_feed.parse_atom_xml(SAMPLE_EDGAR_ATOM)
+        self.assertEqual(len(sec_events), 1)
+        self.assertEqual(sec_events[0].sec_form_type, "8-K")
+        self.assertIn("5.02", sec_events[0].sec_items)
+        self.assertIn("NVDAUSDT", sec_events[0].raw_symbols)
+
+        ts_ev = TruthSocialPollerFeed.parse_status(
+            {"id": "123", "content": "<p>BIG NEWS: <b>Tariffs paused</b> for 90 days!</p>", "created_at": "2026-11-27T00:00:00Z", "account": {"username": "realDonaldTrump"}}
+        )
+        self.assertIsNotNone(ts_ev)
+        assert ts_ev is not None
+        self.assertEqual(ts_ev.body, "BIG NEWS: Tariffs paused for 90 days!")
+
+    def test_multi_feed_hub_race_dedup(self) -> None:
+        ev_fast = NewsEvent("id1", "tree_news", "db", "Nvidia reinstates Jensen Huang", "", None, 1000, 1005)
+        ev_slow = NewsEvent("id2", "synoptic", "syn", "Nvidia reinstates Jensen Huang", "", None, 1000, 1020)
+
+        hub = MultiFeedIngestionHub(
+            feeds=[ReplayMockFeed([ev_fast], feed_name="fast"), ReplayMockFeed([ev_slow], delay_sec=0.01, feed_name="slow")],
+            deduplicator=EventDeduplicator(ring_size=50, ttl_sec=60.0),
+        )
+        received = []
+
+        async def _run() -> None:
+            async def _on_ev(e: NewsEvent) -> None:
+                received.append(e)
+
+            await hub.start(_on_ev)
+            await asyncio.sleep(0.05)
+            await hub.stop()
+
+        asyncio.run(_run())
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0].source, "tree_news")
+        self.assertEqual(hub.total_dropped_duplicates, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

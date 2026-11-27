@@ -1,0 +1,156 @@
+# Path: NewsBot/INGESTION/tree_news_feed.py
+# Role: WebSocket-адаптер Tree News (Tree of Alpha) с IPv4, TCP_NODELAY и backoff-реконнектом
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import random
+import socket
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+import aiohttp
+
+from NewsBot.c_log import UnifiedLogger
+from NewsBot.CORE.fast_json import loads_json
+from NewsBot.CORE.models import NewsEvent
+from NewsBot.INGESTION.base_feed import BaseNewsFeed, NewsCallbackFn, is_placeholder_secret
+
+
+@dataclass(frozen=True, slots=True)
+class TreeNewsConfig:
+    enabled: bool
+    ws_url: str
+    api_key_env: str
+    ping_sec: float
+    reconnect_min_sec: float
+    reconnect_max_sec: float
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> "TreeNewsConfig":
+        return cls(
+            enabled=bool(raw["enabled"]),
+            ws_url=str(raw["ws_url"]).strip(),
+            api_key_env=str(raw["api_key_env"]).strip(),
+            ping_sec=float(raw["ping_sec"]),
+            reconnect_min_sec=float(raw["reconnect_min_sec"]),
+            reconnect_max_sec=float(raw["reconnect_max_sec"]),
+        )
+
+
+class TreeNewsWsFeed(BaseNewsFeed):
+    """Адаптер высокоскоростного WS-потока Tree of Alpha."""
+
+    def __init__(self, cfg: TreeNewsConfig, api_key: Optional[str] = None):
+        super().__init__(feed_name="tree_news")
+        self.cfg = cfg
+        self.api_key: str = api_key if api_key is not None else os.environ.get(cfg.api_key_env, "")
+        self.logger = UnifiedLogger("TreeNewsWsFeed")
+        self._session: Optional[aiohttp.ClientSession] = None
+
+    @staticmethod
+    def parse_payload(payload: Any, recv_ts_ms: Optional[int] = None) -> Optional[NewsEvent]:
+        if not isinstance(payload, dict):
+            return None
+        title = str(payload.get("title") or "").strip()
+        body = str(payload.get("body") or payload.get("en") or "").strip()
+        if not title and not body:
+            return None
+        now_ms = int(recv_ts_ms) if recv_ts_ms is not None else int(time.time() * 1000)
+        raw_ts = payload.get("time") or payload.get("ts") or now_ms
+        try:
+            src_ts_ms = int(raw_ts)
+            if src_ts_ms < 10_000_000_000:
+                src_ts_ms *= 1000
+        except (TypeError, ValueError):
+            src_ts_ms = now_ms
+
+        raw_id = str(payload.get("_id") or payload.get("id") or f"tree_{src_ts_ms}")
+        url = str(payload.get("url") or payload.get("link") or "").strip() or None
+        author = str(payload.get("source") or payload.get("author") or "").strip() or None
+
+        raw_syms = []
+        suggestions = payload.get("suggestions")
+        if isinstance(suggestions, list):
+            for s in suggestions:
+                if isinstance(s, dict) and s.get("coin"):
+                    raw_syms.append(f"{str(s['coin']).upper().strip()}USDT")
+        coin = payload.get("coin")
+        if isinstance(coin, str) and coin.strip():
+            raw_syms.append(f"{coin.upper().strip()}USDT")
+
+        return NewsEvent(
+            event_id=raw_id,
+            source="tree_news",
+            author=author,
+            title=title,
+            body=body,
+            url=url,
+            source_ts_ms=src_ts_ms,
+            recv_ts_ms=now_ms,
+            raw_symbols=tuple(dict.fromkeys(raw_syms)),
+        )
+
+    async def run(self, on_event: NewsCallbackFn) -> None:
+        if not self.cfg.enabled:
+            return
+        if is_placeholder_secret(self.api_key):
+            self.logger.warning(
+                f"[TREE_NEWS] Ключ {self.cfg.api_key_env} не задан (заглушка). Подключение пропущено."
+            )
+            return
+
+        connector = aiohttp.TCPConnector(family=socket.AF_INET, ttl_dns_cache=300)
+        self._session = aiohttp.ClientSession(connector=connector)
+        backoff = self.cfg.reconnect_min_sec
+
+        try:
+            while not self._stop.is_set():
+                try:
+                    async with self._session.ws_connect(
+                        self.cfg.ws_url,
+                        autoping=True,
+                        heartbeat=self.cfg.ping_sec,
+                        receive_timeout=self.cfg.ping_sec * 3.0,
+                        max_msg_size=0,
+                    ) as ws:
+                        await ws.send_str(f"login {self.api_key}")
+                        self._connected = True
+                        backoff = self.cfg.reconnect_min_sec
+                        self.logger.info(f"[TREE_NEWS] Connected to {self.cfg.ws_url}")
+                        async for msg in ws:
+                            if self._stop.is_set():
+                                break
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                recv_ms = int(time.time() * 1000)
+                                try:
+                                    payload = loads_json(msg.data)
+                                except Exception:
+                                    continue
+                                ev = self.parse_payload(payload, recv_ts_ms=recv_ms)
+                                if ev is not None:
+                                    self.events_emitted += 1
+                                    await on_event(ev)
+                            elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED):
+                                break
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
+                    self._connected = False
+                    self.logger.warning(f"[TREE_NEWS] Reconnecting in {backoff:.1f}s: {exc}")
+                    jitter = backoff * (0.7 + random.random() * 0.6)
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.sleep(min(self.cfg.reconnect_max_sec, jitter))
+                    backoff = min(self.cfg.reconnect_max_sec, backoff * 1.7)
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        await super().aclose()
+        if self._session is not None and not self._session.closed:
+            with contextlib.suppress(Exception):
+                await self._session.close()
+        self._session = None
