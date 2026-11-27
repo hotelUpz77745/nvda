@@ -164,6 +164,12 @@
     "poll_interval_sec": 5.0,
     "open_positions_only": false
   },
+  "position_reconciliation": {
+    "enabled": false,
+    "active_poll_interval_sec": 5.0,
+    "idle_poll_interval_sec": 30.0,
+    "notify_telegram": true
+  },
   "paper_execution": {
     "taker_fee_rate": 0.0005,
     "_desc_taker_fee_rate": "Комиссия taker Binance Futures как доля от 1 (0.0005 = 0.05%)",

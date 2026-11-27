@@ -189,6 +189,16 @@
     "poll_interval_sec": 5.0,
     "open_positions_only": false
   },
+  "position_reconciliation": {
+    "enabled": true,
+    "_desc_enabled": "Фоновая сверка открытых позиций с биржей Binance: ловит ручное закрытие/изменение и очищает рантайм в CFG/runtime до дефолта",
+    "active_poll_interval_sec": 5.0,
+    "_desc_active_poll_interval_sec": "Интервал сверки с биржей при наличии открытых позиций в секундах (5.0 = раз в 5 сек)",
+    "idle_poll_interval_sec": 30.0,
+    "_desc_idle_poll_interval_sec": "Интервал сверки при отсутствии открытых позиций в секундах (30.0 = раз в 30 сек)",
+    "notify_telegram": true,
+    "_desc_notify_telegram": "true = присылать алерт в Telegram при обнаружении ручного закрытия позиции на бирже"
+  },
   "binance_futures": {
     "base_url": "https://fapi.binance.com",
     "_desc_base_url": "REST-адрес Binance USD-M Futures (HEDGE Mode, резервный канал + account/exchangeInfo)",

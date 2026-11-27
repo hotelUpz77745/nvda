@@ -35,6 +35,7 @@ from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
 from NewsBot.PREFILTER.entity_mapper import EntityWatchlistMapper
 from NewsBot.SERVICES.armor_bundle import NewsOperationalArmor
+from NewsBot.SERVICES.position_reconciler import PositionReconcileConfig, PositionReconciliationService
 from NewsBot.TELEMETRY.zmq_publisher import TelemetryZmqConfig, ZmqTelemetryPublisher
 from NewsBot.TG.tg_adapter import TelegramAdapter, resolve_tg_token_from_env
 from NewsBot.TG.tg_receiver import NewsTelegramReceiver
@@ -108,6 +109,10 @@ class NewsClusterRuntime:
         self._alert_loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop = asyncio.Event()
         self.armor: Optional[NewsOperationalArmor] = None
+        self.reconciler: Optional[PositionReconciliationService] = PositionReconciliationService(
+            cfg=PositionReconcileConfig.from_dict(app_cfg["position_reconciliation"]),
+            slots=self.slots,
+        )
 
     def get_active_pool_symbols(self) -> List[str]:
         return sorted({s.upper().strip() for slot in self.slots for s in slot.passport.symbols})
@@ -201,14 +206,15 @@ class NewsClusterRuntime:
     async def run_forever(self) -> None:
         self._alert_loop = asyncio.get_running_loop()
         for slot in self.slots:
-            slot.broker.restore_and_sync(slot.passport.symbols)
-            # Предварительный прогрев снапшота свечей/ATR строго ДО старта торгового цикла (0 запросов в Hot Path)
+            # 1. Предварительный прогрев снапшота свечей/ATR строго ДО ресторации и старта цикла
             if slot.passport.stop_loss.mode == "atr":
                 warmed = await asyncio.to_thread(slot.stop_calc.refresh_symbols_sync, slot.passport.symbols)
                 self.logger.info(
                     f"[WARMUP][{slot.slot_id}] ATR snapshot ready: {len(warmed)}/{len(slot.passport.symbols)} symbols "
                     f"(tf={slot.passport.stop_loss.atr.timeframe}, x{slot.passport.stop_loss.atr.multiplier}, refresh={slot.passport.stop_loss.atr.refresh_sec:.0f}s)"
                 )
+            # 2. Ресторация из CFG/runtime/<slot>/<sym>.json + сверка с биржей Binance (с очисткой закрытых вручную!)
+            await asyncio.to_thread(slot.broker.restore_and_sync, slot.passport.symbols)
             await slot.stop_calc.start_background_refresh(slot.passport.symbols)
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.start()
@@ -221,6 +227,8 @@ class NewsClusterRuntime:
             asyncio.create_task(self._game_loop(), name="impulse_exit_game_loop"),
         ]
         await self.feed_hub.start(self._on_unique_news)
+        if self.reconciler is not None:
+            await self.reconciler.start()
         if self.armor is not None:
             await self.armor.start_all()
         if self.tg_receiver is not None:
@@ -235,6 +243,8 @@ class NewsClusterRuntime:
         self._stop.set()
         self.market_hub.stop()
         await self.feed_hub.stop()
+        if self.reconciler is not None:
+            await self.reconciler.stop()
         if self.armor is not None:
             await self.armor.stop_all()
         if self.tg_receiver is not None:

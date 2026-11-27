@@ -22,6 +22,7 @@ ExitReasonType = Literal[
     "EQUITY_CUTOFF",
     "DELISTING",
     "MANUAL_CLOSE",
+    "MANUAL_EXTERNAL_CLOSE",
 ]
 
 
