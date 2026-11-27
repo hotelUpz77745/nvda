@@ -70,6 +70,13 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-# Примеры запуска:
-# python NewsPaper/main.py --check  (проверка инициализации)
-# python NewsPaper/main.py          (бумажный бот на живых новостях и тиках)
+# ==============================================================================
+# ШПАРГАЛКА КОМАНД ЗАПУСКА (выполнять из корня проекта NVDA/)
+# ==============================================================================
+# Бумажный бот PAPER:         python NewsPaper/main.py          (--check для проверки)
+# Боевой бот PROD:            python NewsBot/main.py            (--check для проверки)
+# Тест парсера + оценки ИИ:   python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20
+# Тест + вывод в Telegram:    python NewsBot/demo_news_parser.py --mode historical --days 30 --tg
+# Cold-Path аналитика:        python NewsAnalytics/main.py      (--report для лидерборда фидов)
+# Все автотесты:              python -m unittest discover -s tests -v
+

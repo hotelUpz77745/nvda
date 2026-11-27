@@ -47,4 +47,35 @@
 - Telegram (`NewsBot/TG/`) включён по умолчанию (`enabled: true`), работает строго вне Hot Path (фоновые async-задачи) и безопасно пропускает поллинг при заглушке токена в `.env`.
 - ZeroMQ PUB (`NewsBot/TELEMETRY/zmq_publisher.py`) отправляет телеметрию строго с `ZMQ_NOBLOCK`; автономный `NewsAnalytics` запускается on-demand и не влияет на исполнение ордеров.
 
+### ADR-004: Вынос общего `API/` на верхний уровень
+- Пакет `API/` (`BINANCE/`, `IPC/`, `env_loader.py`) вынесен из `NewsBot/API/` в корень проекта на один уровень с `NewsBot/`, `NewsPaper/` и `NewsAnalytics/`, так как транспорт и Master/Slave IPC используются всеми процессами кластера.
+
+---
+
+## 3. Шпаргалка команд запуска (из корня `NVDA/`)
+
+```powershell
+# Боевой бот (PROD, dry_run: true по умолчанию)
+python NewsBot/main.py
+python NewsBot/main.py --check
+
+# Бумажный бот (PAPER, общий IPC-стакан с PROD)
+python NewsPaper/main.py
+python NewsPaper/main.py --check
+
+# Тестовый демонстрационный модуль (мгновенно: парсер новостей + тело + Tier-0 + Tier-1 оценка)
+python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20
+python NewsBot/demo_news_parser.py --mode scenarios
+python NewsBot/demo_news_parser.py --mode sec-live --limit 10
+python NewsBot/demo_news_parser.py --mode historical --days 30 --tg
+
+# On-demand Cold-Path аналитика (ZeroMQ SUB -> SQLite)
+python NewsAnalytics/main.py
+python NewsAnalytics/main.py --report
+
+# Полный прогон автотестов
+python -m unittest discover -s tests -v
+```
+
+
 
