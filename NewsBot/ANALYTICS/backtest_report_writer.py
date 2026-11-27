@@ -60,10 +60,14 @@ class BacktestSummary:
     trades_win: int
     trades_loss: int
     winrate_pct: float
+    start_equity_usd: float
+    final_equity_usd: float
     net_pnl_usd: float
     roi_pct: float
+    roi_on_notional_pct: float
     profit_factor: float
     max_drawdown_usd: float
+    max_drawdown_pct: float
     avg_hold_sec: float
     exit_reasons: Dict[str, int]
     results: Tuple[BacktestSignalResult, ...]
@@ -113,7 +117,9 @@ class BacktestReportWriter:
             f"| Исполнено тиковых сделок | **{s.executed_trades}** |",
             f"| Точность направления интерпретатора (+15m) | **{s.directional_accuracy_pct:.1f}%** ({s.directional_hits} HIT / {s.directional_misses} MISS) |",
             f"| Winrate / Profit Factor | **{s.winrate_pct:.1f}%** ({s.trades_win}W/{s.trades_loss}L) / **{s.profit_factor:.2f}** |",
-            f"| Net PnL / ROI / MaxDD | **${s.net_pnl_usd:+.4f}** ({s.roi_pct:+.2f}%) / ${s.max_drawdown_usd:.4f} |",
+            f"| Start Equity → Final Equity | **${s.start_equity_usd:,.2f} → ${s.final_equity_usd:,.2f}** |",
+            f"| Net PnL / ROI (капитал) / ROI (к сайзу) | **${s.net_pnl_usd:+.4f}** / **{s.roi_pct:+.2f}%** / **{s.roi_on_notional_pct:+.2f}%** |",
+            f"| Max Drawdown | **${s.max_drawdown_usd:.4f}** ({s.max_drawdown_pct:.2f}%) |",
             f"| Среднее удержание / Причины выхода | {s.avg_hold_sec:.1f}с / `{s.exit_reasons}` |",
             "",
             "## 3. Таблица сделок (real aggTrades)",
@@ -176,9 +182,13 @@ class BacktestReportWriter:
             f"nodata={s.skipped_no_data} -> EXECUTED={s.executed_trades}"
         )
         self.logger.info(
+            f"EQUITY : Start=${s.start_equity_usd:,.2f} -> Final=${s.final_equity_usd:,.2f} | "
+            f"NetPnL=${s.net_pnl_usd:+.3f} | ROI(cap)={s.roi_pct:+.2f}% | ROI(size)={s.roi_on_notional_pct:+.2f}% | "
+            f"MaxDD=${s.max_drawdown_usd:.3f} ({s.max_drawdown_pct:.2f}%)"
+        )
+        self.logger.info(
             f"METRICS: DirAcc(+15m)={s.directional_accuracy_pct:.1f}% ({s.directional_hits}/{s.directional_hits+s.directional_misses}) | "
-            f"WR={s.winrate_pct:.1f}% ({s.trades_win}W/{s.trades_loss}L) | PF={s.profit_factor:.2f} | "
-            f"NetPnL=${s.net_pnl_usd:+.3f} ({s.roi_pct:+.2f}%) | MaxDD=${s.max_drawdown_usd:.3f} | AvgHold={s.avg_hold_sec:.1f}s"
+            f"WR={s.winrate_pct:.1f}% ({s.trades_win}W/{s.trades_loss}L) | PF={s.profit_factor:.2f} | AvgHold={s.avg_hold_sec:.1f}s"
         )
         self.logger.info(f"EXITS  : {s.exit_reasons}")
         self.logger.info("-" * 116)

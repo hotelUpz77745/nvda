@@ -333,6 +333,8 @@ class NewsInterpreterBacktester:
             max_dd = max(max_dd, peak - eq)
 
         start_bal = self.passport.capital.start_balance_usd
+        notional_sz = self.passport.capital.fixed_notional_usd
+        final_eq = start_bal + eq
         avg_hold = (sum(r.hold_sec for r in results) / float(len(results))) if results else 0.0
         exit_counts = dict(Counter(r.exit_reason for r in results))
 
@@ -352,10 +354,14 @@ class NewsInterpreterBacktester:
             trades_win=wins,
             trades_loss=losses,
             winrate_pct=round(wr, 2),
+            start_equity_usd=round(start_bal, 2),
+            final_equity_usd=round(final_eq, 4),
             net_pnl_usd=round(eq, 4),
             roi_pct=round((eq / max(1e-9, start_bal)) * 100.0, 2),
+            roi_on_notional_pct=round((eq / max(1e-9, notional_sz)) * 100.0, 2),
             profit_factor=round(pf, 2),
             max_drawdown_usd=round(max_dd, 4),
+            max_drawdown_pct=round((max_dd / max(1e-9, start_bal)) * 100.0, 2),
             avg_hold_sec=round(avg_hold, 1),
             exit_reasons=exit_counts,
             results=tuple(results),

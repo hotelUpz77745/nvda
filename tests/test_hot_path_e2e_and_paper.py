@@ -109,7 +109,7 @@ class TestHotPathE2EAndPaper(unittest.TestCase):
             self.assertEqual(broker.check_virtual_triggers(now_ms=now[0]), [])
 
             now[0] += 10_000
-            orch.on_book_ticker(BookTickerTick("NVDAUSDT", 162.50, 100.0, 162.60, 100.0, now[0]))
+            orch.on_book_ticker(BookTickerTick("NVDAUSDT", 161.50, 100.0, 161.60, 100.0, now[0]))
             closed = broker.check_virtual_triggers(now_ms=now[0])
             self.assertEqual(len(closed), 1)
             self.assertEqual(closed[0].exit_reason, "TRAILING_STOP")
