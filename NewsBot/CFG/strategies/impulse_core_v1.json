@@ -5,7 +5,7 @@
       "aliases": ["NVDA", "Nvidia", "NVIDIA", "Jensen Huang", "Huang"],
       "sec_cik": "0001045810",
       "high_priority_terms": [
-        "CEO", "reinstated", "returns", "resigns", "fired", "ousted",
+        "CEO", "reinstated", "reinstates", "returns", "resigns", "resigned", "fired", "ousted",
         "export ban", "export restrictions", "BIS", "Commerce Department",
         "guidance", "China chips", "H20", "Blackwell", "DOJ", "antitrust", "acquisition"
       ],
@@ -101,16 +101,19 @@
     "block_if_rumor": true,
     "_desc_block_if_rumor": "true = блокировать события с флагом is_rumor=true",
     "bullish_terms": [
-      "reinstated", "returns", "approved", "approves", "drops lawsuit", "dismisses",
-      "raises guidance", "beats estimates", "lifts ban", "pauses tariffs", "delays tariffs",
-      "strategic reserve", "partnership", "record deliveries", "acquired bitcoin", "rate cut",
-      "settlement favorable", "cleared", "exemption"
+      "reinstated", "reinstates", "bring back", "brings back", "returns", "returned",
+      "approved", "approves", "drops lawsuit", "dropped lawsuit", "dismisses", "dismissed",
+      "raises guidance", "raised guidance", "beats estimates", "beat estimates",
+      "lifts ban", "lifted ban", "pauses tariffs", "paused tariffs", "delays tariffs", "delayed tariffs",
+      "strategic reserve", "partnership", "record deliveries", "acquired bitcoin", "purchases bitcoin",
+      "rate cut", "settlement favorable", "cleared", "exemption"
     ],
     "bearish_terms": [
-      "resigns", "fired", "ousted", "steps down", "sues", "lawsuit", "indicted",
-      "export ban", "export restrictions", "sanctions", "imposes tariffs", "tariff hike",
-      "cuts guidance", "misses estimates", "recall", "investigation", "wells notice",
-      "hack", "breach", "insolvent", "bankruptcy", "delisting", "rejected"
+      "resigns", "resigned", "fired", "ousted", "steps down", "stepped down",
+      "sues", "sued", "lawsuit", "indicted", "export ban", "export restrictions", "sanctions",
+      "imposes tariffs", "imposed tariffs", "tariff hike", "cuts guidance", "cut guidance",
+      "misses estimates", "missed estimates", "recall", "investigation", "wells notice",
+      "hack", "hacked", "breach", "insolvent", "bankruptcy", "delisting", "rejected"
     ],
     "rumor_terms": [
       "rumor", "rumours", "unconfirmed", "reportedly considering", "sources say maybe",

@@ -1,0 +1,368 @@
+# Path: NewsBot/EXECUTION/binance_broker.py
+# Role: Боевой HEDGE-брокер Binance Futures (WS API primary + Warmed REST fallback, ImpulseExitManager)
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from NewsBot.API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
+from NewsBot.API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
+from NewsBot.c_log import UnifiedLogger
+from NewsBot.CORE.models import (
+    BookTickerTick,
+    ClosedTrade,
+    ExitReasonType,
+    OpenPosition,
+    OrderPlan,
+    SideType,
+)
+from NewsBot.CORE.spec_manager import SpecManager
+from NewsBot.EXECUTION.base_broker import ExecutionBroker
+from NewsBot.EXECUTION.impulse_exit_manager import ImpulseExitManager
+from NewsBot.EXECUTION.runtime_state_store import NewsRuntimeStateStore
+
+
+class BinanceFuturesProdBroker(ExecutionBroker):
+    """
+    Боевой HEDGE-брокер NewsBot:
+    - вход по новости через Binance Futures WS API (order.place LIMIT IOC / MARKET)
+      с автоматическим failover на прогретый REST при разрыве WS;
+    - сопровождение позиции (SL, TP, Activation Trailing Stop, MaxHold) через ImpulseExitManager;
+    - атомарное пер-символьное сохранение рантайма и сверка с биржей при старте.
+    """
+
+    def __init__(
+        self,
+        cfg: BinanceFuturesConfig,
+        spec_manager: SpecManager,
+        rest_client: BinanceFuturesRestClient,
+        exit_manager: ImpulseExitManager,
+        start_balance_usd: float,
+        slot_id: str = "default",
+        ws_order_client: Optional[BinanceFuturesWsOrderClient] = None,
+        runtime_store: Optional[NewsRuntimeStateStore] = None,
+        analytics: Optional[Any] = None,
+        on_trade_event: Optional[Callable[[str], None]] = None,
+    ):
+        self.logger = UnifiedLogger(f"BinanceProdBroker[{slot_id}]")
+        self.cfg = cfg
+        self.spec_manager = spec_manager
+        self.rest = rest_client
+        self.ws_orders = ws_order_client
+        self.exit_manager = exit_manager
+        self.slot_id = str(slot_id)
+        self.runtime_store = runtime_store
+        self.analytics = analytics
+        self.on_trade_event = on_trade_event
+
+        self.start_balance_usd: float = float(start_balance_usd)
+        self.realized_balance_usd: float = float(start_balance_usd)
+        self.positions: Dict[str, OpenPosition] = {}
+        self.last_prices: Dict[str, float] = {}
+        self.last_books: Dict[str, BookTickerTick] = {}
+        self._tracked_symbols: List[str] = []
+
+    def on_book_ticker(self, tick: BookTickerTick) -> None:
+        sym = tick.symbol.upper().strip()
+        self.last_books[sym] = tick
+        if tick.mid_price > 0.0:
+            self.last_prices[sym] = tick.mid_price
+
+    def on_price_tick(self, symbol: str, price: float, event_time_ms: Optional[int] = None) -> None:
+        if price > 0.0:
+            self.last_prices[symbol.upper().strip()] = float(price)
+
+    def _current_exit_price(self, sym: str, side: SideType, fallback: float) -> float:
+        book = self.last_books.get(sym)
+        if book is not None:
+            return book.bid_price if side == "LONG" else book.ask_price
+        return self.last_prices.get(sym, fallback)
+
+    def check_virtual_triggers(self, now_ms: Optional[int] = None) -> List[ClosedTrade]:
+        ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        closed: List[ClosedTrade] = []
+        for sym, pos in list(self.positions.items()):
+            px = self._current_exit_price(sym, pos.side, pos.entry_price)
+            if px <= 0.0:
+                continue
+            updated_pos, reason = self.exit_manager.evaluate(pos, px, ts_ms)
+            if updated_pos is not pos:
+                self.positions[sym] = updated_pos
+                self._persist_symbol(sym)
+            if reason is not None:
+                trade = self._close_market_internal(sym, reason=reason, now_ms=ts_ms)
+                if trade is not None:
+                    closed.append(trade)
+        return closed
+
+    def restore_and_sync(self, symbols: Sequence[str]) -> int:
+        wanted = [s.upper().strip() for s in symbols]
+        self._tracked_symbols = list(wanted)
+
+        if self.runtime_store is not None:
+            meta = self.runtime_store.load_slot_meta(self.slot_id, self.start_balance_usd)
+            self.realized_balance_usd = float(meta["realized_balance_usd"])
+            self.positions = self.runtime_store.load_slot_positions(self.slot_id, wanted)
+
+        if self.cfg.dry_run:
+            self._persist_all(wanted)
+            self.logger.info(f"[DRY_RUN] Runtime restored from disk: {len(self.positions)} open")
+            return len(self.positions)
+
+        acc = self.rest.fetch_account_info()
+        live_map: Dict[str, tuple[SideType, float, float]] = {}
+        wanted_set = set(wanted)
+        for row in acc.get("positions", []):
+            sym = str(row.get("symbol", "")).upper()
+            if sym not in wanted_set:
+                continue
+            amt = float(row.get("positionAmt", 0.0))
+            if abs(amt) <= 0.0:
+                continue
+            pside_raw = str(row.get("positionSide", "")).upper()
+            side: SideType = (
+                "LONG"
+                if (pside_raw == "LONG" or (pside_raw not in ("LONG", "SHORT") and amt > 0))
+                else "SHORT"
+            )
+            live_map[sym] = (side, abs(amt), float(row.get("entryPrice", 0.0)))
+
+        now_ms = int(time.time() * 1000)
+        synced: Dict[str, OpenPosition] = {}
+        for sym in wanted:
+            live = live_map.get(sym)
+            if live is None:
+                continue
+            live_side, live_qty, live_entry = live
+            cached = self.positions.get(sym)
+            if cached is not None and cached.side == live_side:
+                entry_px = live_entry if live_entry > 0.0 else cached.entry_price
+                synced[sym] = OpenPosition(
+                    symbol=sym,
+                    side=live_side,
+                    qty=live_qty,
+                    entry_price=entry_px,
+                    entry_ts_ms=cached.entry_ts_ms,
+                    stop_loss=cached.stop_loss,
+                    take_profit=cached.take_profit,
+                    peak_price=cached.peak_price,
+                    trailing_active=cached.trailing_active,
+                    max_hold_deadline_ms=cached.max_hold_deadline_ms,
+                    entry_fee_usd=cached.entry_fee_usd,
+                    source_event_id=cached.source_event_id,
+                    source_feed=cached.source_feed,
+                )
+            else:
+                sl_ratio = self.exit_manager.cfg.stop_loss_ratio
+                sl_px: Optional[float] = None
+                if sl_ratio is not None and live_entry > 0.0:
+                    raw_sl = live_entry * (1.0 - sl_ratio) if live_side == "LONG" else live_entry * (1.0 + sl_ratio)
+                    sl_px = self.spec_manager.round_price(sym, raw_sl)
+                synced[sym] = OpenPosition(
+                    symbol=sym,
+                    side=live_side,
+                    qty=live_qty,
+                    entry_price=live_entry,
+                    entry_ts_ms=now_ms,
+                    stop_loss=sl_px,
+                    take_profit=None,
+                    peak_price=live_entry,
+                    trailing_active=False,
+                    max_hold_deadline_ms=None,
+                    entry_fee_usd=0.0,
+                )
+
+        self.positions = synced
+        self._persist_all(wanted)
+        self.logger.info(f"Runtime restored & synced with exchange: {len(self.positions)} open positions")
+        return len(self.positions)
+
+    def _persist_symbol(self, symbol: str) -> None:
+        if self.runtime_store is not None:
+            self.runtime_store.save_symbol_position(self.slot_id, symbol, self.positions.get(symbol))
+            self.runtime_store.save_slot_meta(self.slot_id, self.start_balance_usd, self.realized_balance_usd)
+
+    def _persist_all(self, symbols: Sequence[str]) -> None:
+        if self.runtime_store is not None:
+            self.runtime_store.sync_slot(
+                slot_id=self.slot_id,
+                symbols=symbols,
+                positions=self.positions,
+                start_balance_usd=self.start_balance_usd,
+                realized_balance_usd=self.realized_balance_usd,
+            )
+
+    def has_open_position(self, symbol: str) -> bool:
+        return symbol.upper() in self.positions
+
+    def get_open_position(self, symbol: str) -> Optional[OpenPosition]:
+        return self.positions.get(symbol.upper())
+
+    def get_open_position_side(self, symbol: str) -> Optional[SideType]:
+        pos = self.positions.get(symbol.upper())
+        return pos.side if pos is not None else None
+
+    def open_positions_count(self) -> int:
+        return len(self.positions)
+
+    def get_all_open_positions(self) -> Dict[str, OpenPosition]:
+        return dict(self.positions)
+
+    def _calc_unrealized(self) -> float:
+        unr = 0.0
+        for sym, pos in self.positions.items():
+            px = self._current_exit_price(sym, pos.side, pos.entry_price)
+            unr += ((px - pos.entry_price) * pos.qty) if pos.side == "LONG" else ((pos.entry_price - px) * pos.qty)
+        return unr
+
+    def get_equity_usd(self) -> float:
+        return max(0.0, self.realized_balance_usd + self._calc_unrealized())
+
+    def submit_close_market(self, symbol: str, reason: ExitReasonType = "MANUAL_CLOSE") -> bool:
+        return self._close_market_internal(symbol, reason=reason, now_ms=None) is not None
+
+    def _close_market_internal(
+        self,
+        symbol: str,
+        reason: ExitReasonType,
+        now_ms: Optional[int],
+    ) -> Optional[ClosedTrade]:
+        sym = symbol.upper()
+        pos = self.positions.get(sym)
+        if pos is None:
+            return None
+        close_side = "SELL" if pos.side == "LONG" else "BUY"
+        ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        ref_px = self._current_exit_price(sym, pos.side, pos.entry_price)
+
+        if self.cfg.dry_run:
+            exit_px = ref_px
+            self.logger.info(
+                f"[DRY_RUN HEDGE CLOSE] {sym} {close_side} posSide={pos.side} qty={pos.qty} px={exit_px} reason={reason}"
+            )
+        else:
+            resp = self.rest.place_hedge_market_order(sym, close_side, pos.side, pos.qty)
+            exit_px = float(resp.get("avgPrice") or ref_px)
+            if exit_px <= 0.0:
+                exit_px = ref_px
+            self.logger.info(
+                f"[LIVE HEDGE CLOSE] {sym} {close_side} posSide={pos.side} qty={pos.qty} avg={exit_px} reason={reason}"
+            )
+
+        del self.positions[sym]
+        gross = ((exit_px - pos.entry_price) * pos.qty) if pos.side == "LONG" else ((pos.entry_price - exit_px) * pos.qty)
+        exit_fee = (exit_px * pos.qty) * self.cfg.taker_fee_rate
+        self.realized_balance_usd += gross - exit_fee
+        net = gross - pos.entry_fee_usd - exit_fee
+        self._persist_symbol(sym)
+
+        trade = ClosedTrade(
+            symbol=sym,
+            side=pos.side,
+            qty=pos.qty,
+            entry_price=pos.entry_price,
+            exit_price=exit_px,
+            entry_ts_ms=pos.entry_ts_ms,
+            exit_ts_ms=ts_ms,
+            stop_loss=pos.stop_loss,
+            take_profit=pos.take_profit,
+            gross_pnl_usd=gross,
+            fees_usd=pos.entry_fee_usd + exit_fee,
+            net_pnl_usd=net,
+            exit_reason=reason,
+            source_event_id=pos.source_event_id,
+            source_feed=pos.source_feed,
+        )
+        if self.analytics is not None:
+            self.analytics.record_closed_trade(trade, current_equity_usd=self.get_equity_usd())
+        if self.on_trade_event is not None:
+            self.on_trade_event(
+                f"📤 <b>CLOSE {sym} {pos.side}</b> ({reason})\n"
+                f"Вход: <code>{pos.entry_price:.6g}</code> → Выход: <code>{exit_px:.6g}</code>\n"
+                f"Net PnL: <b>${net:+.2f}</b> | Equity: <code>${self.get_equity_usd():,.2f}</code>"
+            )
+        return trade
+
+    async def _send_live_entry(self, plan: OrderPlan, order_side: str) -> Dict[str, Any]:
+        if self.cfg.use_ws_order_api and self.ws_orders is not None and self.ws_orders.is_connected:
+            try:
+                return await self.ws_orders.place_hedge_order(
+                    symbol=plan.symbol,
+                    side=order_side,
+                    position_side=plan.side,
+                    order_type=plan.order_type,
+                    qty_str=plan.qty_str,
+                    limit_price_str=plan.limit_price_str,
+                )
+            except Exception as exc:
+                self.logger.warning(f"[WS_FAPI -> REST FALLBACK] {plan.symbol}: {exc}")
+
+        return await asyncio.to_thread(
+            self.rest.place_hedge_order,
+            plan.symbol,
+            order_side,
+            plan.side,
+            plan.order_type,
+            plan.qty_str,
+            plan.limit_price_str,
+        )
+
+    async def submit_entry_order(self, plan: OrderPlan) -> bool:
+        sym = plan.symbol.upper()
+        if sym in self.positions:
+            return False
+        order_side = "BUY" if plan.side == "LONG" else "SELL"
+
+        if self.cfg.dry_run:
+            fill_qty = plan.qty
+            fill_px = plan.entry_ref_price
+            self.logger.info(
+                f"[DRY_RUN OPEN] {sym} {order_side} {plan.order_type} posSide={plan.side} "
+                f"qty={plan.qty_str} px={fill_px} cap={plan.limit_price_str} sl={plan.stop_loss} "
+                f"hot_ms={plan.hot_path_latency_ms:.2f}"
+            )
+        else:
+            resp = await self._send_live_entry(plan, order_side)
+            fill_qty = float(resp.get("executedQty") or 0.0)
+            if fill_qty <= 0.0:
+                self.logger.warning(f"[LIVE IOC EXPIRED] {sym} {plan.side} executedQty=0 (status={resp.get('status')})")
+                return False
+            fill_px = float(resp.get("avgPrice") or plan.entry_ref_price) or plan.entry_ref_price
+            self.logger.info(
+                f"[LIVE OPEN] {sym} {order_side} {plan.order_type} posSide={plan.side} "
+                f"qty={fill_qty} avg={fill_px} sl={plan.stop_loss} hot_ms={plan.hot_path_latency_ms:.2f}"
+            )
+
+        entry_fee = (fill_qty * fill_px) * self.cfg.taker_fee_rate
+        self.realized_balance_usd -= entry_fee
+        deadline_ms = (
+            plan.signal_ts_ms + int(plan.max_hold_sec * 1000.0) if plan.max_hold_sec is not None else None
+        )
+        self.positions[sym] = OpenPosition(
+            symbol=sym,
+            side=plan.side,
+            qty=fill_qty,
+            entry_price=fill_px,
+            entry_ts_ms=plan.signal_ts_ms,
+            stop_loss=plan.stop_loss,
+            take_profit=plan.take_profit,
+            peak_price=fill_px,
+            trailing_active=False,
+            max_hold_deadline_ms=deadline_ms,
+            entry_fee_usd=entry_fee,
+            source_event_id=plan.source_event_id,
+            source_feed=plan.source_feed,
+        )
+        self._persist_symbol(sym)
+        if self.analytics is not None:
+            self.analytics.update_open_positions(self.positions, self.last_prices, self.get_equity_usd())
+            self.analytics.flush()
+        if self.on_trade_event is not None:
+            self.on_trade_event(
+                f"📥 <b>OPEN {sym} {plan.side}</b> ({plan.order_type})\n"
+                f"Feed: <code>{plan.source_feed}</code> | Hot: <code>{plan.hot_path_latency_ms:.1f}ms</code>\n"
+                f"Qty: <code>{fill_qty}</code> @ <code>{fill_px:.6g}</code> (SL: <code>{plan.stop_loss}</code>)"
+            )
+        return True
