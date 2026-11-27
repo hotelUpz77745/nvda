@@ -1,4 +1,4 @@
-# Path: NewsBot/API/IPC/market_hub.py
+# Path: API/IPC/market_hub.py
 # Role: Межпроцессный Master/Slave TCP-хаб @bookTicker + @aggTrade для кластера NewsBot + NewsPaper (из CLAVA)
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set
 
-from NewsBot.API.BINANCE.ws_market_stream import AggTradeCallbackFn, BinanceMarketStream, BookTickCallbackFn
+from API.BINANCE.ws_market_stream import AggTradeCallbackFn, BinanceMarketStream, BookTickCallbackFn
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.models import AggTradeTick, BookTickerTick
 

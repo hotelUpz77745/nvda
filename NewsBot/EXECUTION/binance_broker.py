@@ -7,8 +7,8 @@ import asyncio
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from NewsBot.API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
-from NewsBot.API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
+from API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
+from API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.models import (
     BookTickerTick,

@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from NewsBot.API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
-from NewsBot.API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
+from API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
+from API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
 from NewsBot.CORE.config_loader import ExitManagementConfig
 from NewsBot.CORE.models import BookTickerTick, OrderPlan
 from NewsBot.CORE.spec_manager import SpecManager

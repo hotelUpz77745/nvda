@@ -1,4 +1,4 @@
-# Path: NewsBot/API/BINANCE/ws_market_stream.py
+# Path: API/BINANCE/ws_market_stream.py
 # Role: WebSocket-стример Binance USD-M Futures (@bookTicker + @aggTrade, IPv4, chunking, backoff)
 
 from __future__ import annotations

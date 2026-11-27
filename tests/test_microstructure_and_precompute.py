@@ -6,7 +6,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from NewsBot.API.BINANCE.ws_market_stream import BinanceMarketStream
+from API.BINANCE.ws_market_stream import BinanceMarketStream
 from NewsBot.CORE.config_loader import StrictConfigLoader
 from NewsBot.CORE.models import BookTickerTick, NewsEvent
 from NewsBot.CORE.spec_manager import SpecManager

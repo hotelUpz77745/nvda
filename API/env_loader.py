@@ -1,4 +1,4 @@
-# Path: NewsBot/API/env_loader.py
+# Path: API/env_loader.py
 # Role: Загрузчик секретов из корневого .env без внешних зависимостей (из CLAVA)
 
 from __future__ import annotations

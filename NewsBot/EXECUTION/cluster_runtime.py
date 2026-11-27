@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from NewsBot.ANALYTICS.live_analytics import LiveAnalyticsManager
-from NewsBot.API.BINANCE.cms_client import BinanceCmsNewsClient
-from NewsBot.API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
-from NewsBot.API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
-from NewsBot.API.env_loader import load_dotenv_file
-from NewsBot.API.IPC.market_hub import CrossProcessMarketHub
+from API.BINANCE.cms_client import BinanceCmsNewsClient
+from API.BINANCE.rest_client import BinanceFuturesConfig, BinanceFuturesRestClient
+from API.BINANCE.ws_order_client import BinanceFuturesWsOrderClient
+from API.env_loader import load_dotenv_file
+from API.IPC.market_hub import CrossProcessMarketHub
 from NewsBot.CLASSIFIER.classifier_factory import ClassifierFactory
 from NewsBot.c_log import UnifiedLogger, configure_file_logging
 from NewsBot.CORE.config_loader import NewsStrategyPassport, StrictConfigLoader

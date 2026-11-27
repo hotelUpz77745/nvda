@@ -1,4 +1,4 @@
-# Path: NewsBot/API/BINANCE/rest_client.py
+# Path: API/BINANCE/rest_client.py
 # Role: Прогретый REST-адаптер Binance USD-M Futures (HEDGE Mode, LIMIT IOC + MARKET, HMAC-SHA256)
 
 from __future__ import annotations

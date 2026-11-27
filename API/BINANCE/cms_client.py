@@ -1,4 +1,4 @@
-# Path: NewsBot/API/BINANCE/cms_client.py
+# Path: API/BINANCE/cms_client.py
 # Role: Публичный REST-адаптер новостного CMS Binance (Контур 2 детектора делистинга, из CLAVA)
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from NewsBot.API.BINANCE.rest_client import HttpTransportFn
+from API.BINANCE.rest_client import HttpTransportFn
 
 
 class BinanceCmsNewsClient:

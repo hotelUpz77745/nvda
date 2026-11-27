@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from NewsAnalytics.CORE.event_store import TelemetryEventStore
-from NewsBot.API.IPC.market_hub import CrossProcessMarketHub
+from API.IPC.market_hub import CrossProcessMarketHub
 from NewsBot.CORE.models import BookTickerTick, ClosedTrade
 from NewsBot.SERVICES.delisting_detector import DelistingDetectorConfig, NewsDelistingDetector
 from NewsBot.SERVICES.equity_cutoff_guard import EmergencyEquityCutoffGuard, EquityCutoffConfig

@@ -1,4 +1,4 @@
-# Path: NewsBot/API/BINANCE/ws_order_client.py
+# Path: API/BINANCE/ws_order_client.py
 # Role: Сверхбыстрый Binance Futures WebSocket API клиент (order.place, TCP_NODELAY, HMAC-SHA256)
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 import aiohttp
 
-from NewsBot.API.BINANCE.rest_client import BinanceFuturesConfig
+from API.BINANCE.rest_client import BinanceFuturesConfig
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.fast_json import dumps_json_str, loads_json
 from NewsBot.CORE.models import OrderKind, SideType
