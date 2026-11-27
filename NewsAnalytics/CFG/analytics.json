@@ -1,0 +1,19 @@
+{
+  "zmq_subscriber": {
+    "endpoints": [
+      "tcp://127.0.0.1:48355",
+      "tcp://127.0.0.1:48356"
+    ],
+    "_desc_endpoints": "Адреса ZMQ PUB сокетов NewsBot (48355) и NewsPaper (48356), к которым подключается Cold Path",
+    "topics": [
+      "news."
+    ],
+    "_desc_topics": "Префиксы топиков ZMQ SUB для подписки",
+    "poll_timeout_ms": 500,
+    "_desc_poll_timeout_ms": "Таймаут поллинга ZMQ в миллисекундах (500 = 0.5 сек)"
+  },
+  "storage": {
+    "sqlite_path": "data/telemetry_events.sqlite3",
+    "_desc_sqlite_path": "Путь к локальной SQLite БД телеметрии, векторов задержек и датасета для Teacher->Student дистилляции"
+  }
+}
