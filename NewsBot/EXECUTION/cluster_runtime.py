@@ -324,7 +324,6 @@ class NewsClusterRuntime:
             exit_mgr = ImpulseExitManager(passport.exit_management)
             api_key_name = str(s_cfg["api_key_name"]).strip()
             api_secret_name = str(s_cfg["api_secret_name"]).strip()
-            ed_env = str(s_cfg["ed25519_key_path_env"]).strip()
 
             ws_client: Optional[BinanceFuturesWsOrderClient] = None
             if broker_factory is not None:
@@ -333,7 +332,7 @@ class NewsClusterRuntime:
                 )
             else:
                 rest_client = BinanceFuturesRestClient(bf_cfg, api_key_name, api_secret_name, transport=rest_transport)
-                ws_client = BinanceFuturesWsOrderClient(bf_cfg, api_key_name, api_secret_name, ed25519_key_path_env=ed_env)
+                ws_client = BinanceFuturesWsOrderClient(bf_cfg, api_key_name, api_secret_name)
                 broker = BinanceFuturesProdBroker(
                     cfg=bf_cfg,
                     spec_manager=spec_manager,

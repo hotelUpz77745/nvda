@@ -13,9 +13,7 @@
 
 ### Где создать
 1. Зайдите на [binance.com](https://www.binance.com) → Профиль → **API Management** (`Управление API`).
-2. Нажмите **Create API** → выберите тип ключа:
-   - **System generated (HMAC-SHA256)** — стандартный и самый простой старт.
-   - **Self-generated (Ed25519)** — рекомендуемый Binance для WebSocket API `order.place` (самая быстрая подпись).
+2. Нажмите **Create API** → выберите **System generated** (стандартная пара `API Key` + `Secret Key`, HMAC-SHA256).
 3. В настройках ключа обязательно:
    - Включите галочки **Enable Reading** и **Enable Futures**.
    - **НЕ включайте** Withdrawals (Вывод средств).
@@ -28,8 +26,6 @@
 ```env
 BINANCE_API_KEY=ваш_ключ_binance
 BINANCE_API_SECRET=ваш_секрет_binance
-# Опционально, если используете Ed25519:
-BINANCE_ED25519_PRIVATE_KEY_PATH=C:/path/to/ed25519_private_key.pem
 ```
 
 > **Важно:** в `NewsBot/CFG/app.json` по умолчанию стоит `"dry_run": true`. Бот не будет отправлять реальные ордера, пока вы осознанно не переключите `"dry_run": false`.

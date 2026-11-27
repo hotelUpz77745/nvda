@@ -35,9 +35,9 @@
 ## 2. Архитектурные решения (ADR) и техдолг
 
 ### ADR-001: Совместимость с Python 3.14 и опциональные C-ускорители
-- На текущей машине установлен `Python 3.14.3` (`aiohttp`, `requests`, `aiogram`, `pyzmq`, `websockets` установлены; `orjson`, `pyahocorasick`, `onnxruntime`, `cryptography` отсутствуют).
+- На текущей машине установлен `Python 3.14.3` (`aiohttp`, `requests`, `aiogram`, `pyzmq`, `websockets` установлены; `orjson`, `pyahocorasick`, `onnxruntime` отсутствуют).
 - `FastAhoCorasick` (`NewsBot/PREFILTER/automaton.py`) и `fast_json.py` автоматически подхватывают нативные C-модули при наличии и прозрачно работают через чистый Python fallback (< 0.5 мс на Tier-0) без деградации контрактов.
-- При переезде на боевой Linux VPS (AWS Tokyo `ap-northeast-1`) рекомендуется Python 3.11/3.12 с установкой `orjson`, `pyahocorasick`, `onnxruntime`, `uvloop`, `cryptography` (для Ed25519 подписи WS-FAPI).
+- При переезде на боевой Linux VPS (AWS Tokyo `ap-northeast-1`) рекомендуется Python 3.11/3.12 с установкой `orjson`, `pyahocorasick`, `onnxruntime`, `uvloop`.
 
 ### ADR-002: Политика дефолтов `None` и явных нулей (Правила 2.1–2.2)
 - В `NewsRuntimeStateStore` закрытый слот хранит строго `null` (`None`) в полях `side`, `qty`, `entry_price`, `entry_ts_ms`, `stop_loss`, `take_profit`, `peak_price`, `max_hold_deadline_ms`, `entry_fee_usd`, `source_event_id`, `source_feed`.

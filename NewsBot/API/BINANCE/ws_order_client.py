@@ -1,17 +1,15 @@
 # Path: NewsBot/API/BINANCE/ws_order_client.py
-# Role: Сверхбыстрый Binance Futures WebSocket API клиент (order.place, TCP_NODELAY, HMAC/Ed25519)
+# Role: Сверхбыстрый Binance Futures WebSocket API клиент (order.place, TCP_NODELAY, HMAC-SHA256)
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import hashlib
 import hmac
 import os
 import socket
 import time
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 import aiohttp
@@ -22,11 +20,6 @@ from NewsBot.CORE.fast_json import dumps_json_str, loads_json
 from NewsBot.CORE.models import OrderKind, SideType
 from NewsBot.INGESTION.base_feed import is_placeholder_secret
 
-try:
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key as _load_pem_key  # type: ignore[import-not-found]
-except ImportError:
-    _load_pem_key = None
-
 WsSendFn = Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]
 
 
@@ -35,7 +28,7 @@ class BinanceFuturesWsOrderClient:
     Постоянный full-duplex WebSocket API клиент для отправки ордеров в Hot Path:
     - адрес wss://ws-fapi.binance.com/ws-fapi/v1, метод order.place;
     - IPv4 + протокольный ping + автоматический реконнект;
-    - подпись HMAC-SHA256 или Ed25519 (если задан ed25519_key_path и установлен cryptography);
+    - подпись HMAC-SHA256 стандартной парой BINANCE_API_KEY / BINANCE_API_SECRET;
     - поддерживает инъекцию send_fn для детерминированных юнит-тестов.
     """
 
@@ -44,7 +37,6 @@ class BinanceFuturesWsOrderClient:
         cfg: BinanceFuturesConfig,
         api_key_name: str,
         api_secret_name: str,
-        ed25519_key_path_env: Optional[str] = None,
         api_key: Optional[str] = None,
         api_secret: Optional[str] = None,
         send_fn: Optional[WsSendFn] = None,
@@ -56,12 +48,6 @@ class BinanceFuturesWsOrderClient:
         self.api_secret: str = api_secret if api_secret is not None else os.environ.get(self.api_secret_name, "")
         self._send_fn = send_fn
         self.logger = UnifiedLogger("BinanceWsOrderAPI")
-
-        self._ed25519_key: Any = None
-        if ed25519_key_path_env:
-            key_path_str = os.environ.get(ed25519_key_path_env.strip(), "").strip()
-            if key_path_str and Path(key_path_str).exists() and _load_pem_key is not None:
-                self._ed25519_key = _load_pem_key(Path(key_path_str).read_bytes(), password=None)
 
         self._session: Optional[aiohttp.ClientSession] = None
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
@@ -79,9 +65,6 @@ class BinanceFuturesWsOrderClient:
     def _sign_params(self, params: Dict[str, Any]) -> str:
         # Binance WS API требует алфавитную сортировку параметров перед подписью
         payload = "&".join(f"{k}={params[k]}" for k in sorted(params.keys()))
-        if self._ed25519_key is not None:
-            sig_bytes = self._ed25519_key.sign(payload.encode("ascii"))
-            return base64.b64encode(sig_bytes).decode("ascii")
         return hmac.new(self.api_secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def build_order_place_request(

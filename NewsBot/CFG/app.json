@@ -189,7 +189,6 @@
       "passport": "impulse_core_v1.json",
       "api_key_name": "BINANCE_API_KEY",
       "api_secret_name": "BINANCE_API_SECRET",
-      "ed25519_key_path_env": "BINANCE_ED25519_PRIVATE_KEY_PATH",
       "start_balance_usd": 1000.0,
       "_desc_start_balance_usd": "Стартовый расчётный капитал стратегии в USDT (1000.0 = $1,000)",
       "max_open_positions": 3,
