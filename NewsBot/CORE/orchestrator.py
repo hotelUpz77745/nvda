@@ -214,7 +214,7 @@ class NewsTradingOrchestrator:
 
         if filled:
             self.stats["orders_filled"] += 1
-            self.gate.record_entry(primary_symbol, now_ms=ack_ts_ms)
+            self.gate.record_entry(primary_symbol, now_ms=ack_ts_ms, side=signal_side)
             status = "EXECUTED"
         else:
             status = "ORDER_NOT_FILLED"

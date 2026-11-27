@@ -1,5 +1,5 @@
 # Path: NewsBot/MICROSTRUCTURE/precomputed_orders.py
-# Role: Кэш предрасчитанных заготовок ордеров в памяти (< 0.1 мс на извлечение в Hot Path)
+# Role: Кэш предрасчитанных заготовок ордеров (< 0.1 мс): fixed/reinvest/ATR Risk-Parity и Auto-IOC щит на крупных сайзах
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from NewsBot.CORE.config_loader import (
     EntryExecutionConfig,
     ExitManagementConfig,
 )
-from NewsBot.CORE.models import BookTickerTick, PreparedOrderTemplate, SideType
+from NewsBot.CORE.models import BookTickerTick, OrderKind, PreparedOrderTemplate, SideType
 from NewsBot.CORE.spec_manager import SpecManager, format_decimal_str
 from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator
 
@@ -18,10 +18,9 @@ from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator
 class PrecomputedOrderCache:
     """
     Обновляется в фоне на каждый @bookTicker по символам вочлиста:
-    - заранее считает qty с учётом SpecManager.step_size / min_notional_usd;
-    - заранее считает защитную limit_price для LIMIT_IOC (ask*(1+cap) / bid*(1-cap));
-    - заранее считает виртуальный стоп-лосс (2 * ATR либо fixed_ratio через AtrStopCalculator);
-    - заранее форматирует десятичные строки для мгновенной отправки в Binance WS API (< 0.1 мс).
+    - поддерживает 3 режима сайзинга: 'fixed', 'reinvest' и 'risk_parity_atr' (равный риск в USD на сделку);
+    - при росте notional >= auto_ioc_above_notional_usd автоматически включает щит LIMIT_IOC с price_cap;
+    - заранее считает qty, limit_price, виртуальный SL и форматирует десятичные строки (< 0.1 мс в Hot Path).
     """
 
     def __init__(
@@ -39,10 +38,28 @@ class PrecomputedOrderCache:
         self.stop_calc = stop_calc
         self._templates: Dict[str, Tuple[Optional[PreparedOrderTemplate], Optional[PreparedOrderTemplate]]] = {}
 
-    def _target_notional_usd(self, equity_usd: float) -> float:
-        if self.capital_cfg.sizing_mode == "reinvest":
+    def _target_notional_usd(self, symbol: str, side: SideType, ref_price: float, equity_usd: float) -> float:
+        mode = self.capital_cfg.sizing_mode
+        if mode == "reinvest":
             return max(0.0, float(equity_usd) * self.capital_cfg.reinvest_notional_equity_ratio)
+        if mode == "risk_parity_atr" and self.stop_calc is not None:
+            return self.stop_calc.calculate_risk_parity_notional(
+                symbol=symbol,
+                side=side,
+                entry_price=ref_price,
+                risk_per_trade_usd=self.capital_cfg.risk_parity_risk_per_trade_usd,
+                min_notional_usd=self.capital_cfg.risk_parity_min_notional_usd,
+                max_notional_usd=self.capital_cfg.risk_parity_max_notional_usd,
+            )
         return max(0.0, float(self.capital_cfg.fixed_notional_usd))
+
+    def _resolve_order_type(self, notional_usd: float) -> OrderKind:
+        if self.entry_cfg.order_type == "LIMIT_IOC":
+            return "LIMIT_IOC"
+        thr = self.entry_cfg.auto_ioc_above_notional_usd
+        if thr is not None and notional_usd >= thr:
+            return "LIMIT_IOC"
+        return "MARKET"
 
     def _build_side_template(
         self,
@@ -59,10 +76,11 @@ class PrecomputedOrderCache:
         if qty <= 0.0 or not self.spec_manager.check_min_notional(symbol, qty, ref_price):
             return None
 
+        eff_order_type = self._resolve_order_type(notional_usd)
         cap = self.entry_cfg.ioc_slippage_cap_ratio
         limit_px: Optional[float] = None
         limit_px_str: Optional[str] = None
-        if self.entry_cfg.order_type == "LIMIT_IOC":
+        if eff_order_type == "LIMIT_IOC":
             raw_limit = ref_price * (1.0 + cap) if side == "LONG" else ref_price * (1.0 - cap)
             limit_px = self.spec_manager.round_price(symbol, raw_limit)
             limit_px_str = format_decimal_str(limit_px)
@@ -85,7 +103,7 @@ class PrecomputedOrderCache:
             symbol=symbol,
             side=side,
             binance_side="BUY" if side == "LONG" else "SELL",
-            order_type=self.entry_cfg.order_type,
+            order_type=eff_order_type,
             qty=qty,
             qty_str=format_decimal_str(qty),
             limit_price=limit_px,
@@ -101,9 +119,10 @@ class PrecomputedOrderCache:
         sym = tick.symbol.upper().strip()
         if not self.spec_manager.has_spec(sym):
             return
-        notional = self._target_notional_usd(equity_usd)
-        long_tpl = self._build_side_template(sym, "LONG", tick.ask_price, notional, tick.event_time_ms)
-        short_tpl = self._build_side_template(sym, "SHORT", tick.bid_price, notional, tick.event_time_ms)
+        notional_long = self._target_notional_usd(sym, "LONG", tick.ask_price, equity_usd)
+        notional_short = self._target_notional_usd(sym, "SHORT", tick.bid_price, equity_usd)
+        long_tpl = self._build_side_template(sym, "LONG", tick.ask_price, notional_long, tick.event_time_ms)
+        short_tpl = self._build_side_template(sym, "SHORT", tick.bid_price, notional_short, tick.event_time_ms)
         self._templates[sym] = (long_tpl, short_tpl)
 
     def get_ready_template(

@@ -25,6 +25,7 @@ from NewsBot.ANALYTICS.backtest_report_writer import (
     BacktestSignalResult,
     BacktestSummary,
 )
+from NewsBot.ANALYTICS.backtest_tapes import build_breaking_tape_events, build_stress_tape_events
 from NewsBot.CLASSIFIER.classifier_factory import ClassifierFactory
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.config_loader import NewsStrategyPassport, StrictConfigLoader
@@ -47,10 +48,10 @@ class NewsInterpreterBacktester:
     """
     Тиковый event-driven бэктестер на реальных aggTrades Binance Futures (100% паритет с PROD/PAPER):
     - Уровень 1: EventDeduplicator (очистка суффиксов издателей + семантический хэш);
-    - Уровень 2: MicrostructureGate (пост-входной cooldown + 3s/60s/ATR Анти-FOMO на реальных pre-event тиках);
-    - Расчёт ATR строго ДО новости (0 look-ahead);
-    - 5-слойный виртуальный ImpulseExitManager тик за тиком (SL -> Breakeven -> EarlyKill -> Stall/VolDecay -> max(ATR,fix) Trailing -> MaxHold);
-    - Сводная таблица в консоль + отдельный файл отчёта (.md + .json).
+    - Уровень 2: MicrostructureGate (Cooldown + CorrBurst + 3s/60s/ATR/15m-Insider Анти-FOMO);
+    - Расчёт ATR и 15m open строго ДО новости (0 look-ahead);
+    - Поддержка fixed и ATR Risk-Parity сайзинга;
+    - 5-слойный виртуальный ImpulseExitManager тик за тиком + сводная таблица и отчёт (.md/.json).
     """
 
     BACKTEST_QUERIES: Tuple[str, ...] = (
@@ -58,8 +59,8 @@ class NewsInterpreterBacktester:
         "Nvidia Jensen Huang reinstated returns CEO",
         "Nvidia export ban sanctions China chips",
         "Tesla Elon Musk recall SEC lawsuit deliveries",
-        "Trump tariffs China EU Bitcoin crypto crash",
-        "Bitcoin ETF SEC hack MicroStrategy Strategy",
+        "Trump tariffs China EU crypto crash",
+        "MicroStrategy Strategy Bitcoin SEC",
         "Coinbase SEC lawsuit hack Dogecoin Elon Musk",
     )
 
@@ -72,6 +73,7 @@ class NewsInterpreterBacktester:
         agg_trades_fn: AggTradesWindowFn,
         reports_dir: Optional[Path] = None,
         notional_usd: Optional[float] = None,
+        sizing_mode_override: Optional[str] = None,
         slippage_rate: float = 0.0003,
         taker_fee_rate: float = 0.0005,
         entry_delay_sec: float = 0.0,
@@ -86,6 +88,11 @@ class NewsInterpreterBacktester:
             passport = dataclasses.replace(
                 passport,
                 capital=dataclasses.replace(passport.capital, fixed_notional_usd=float(notional_usd)),
+            )
+        if sizing_mode_override:
+            passport = dataclasses.replace(
+                passport,
+                capital=dataclasses.replace(passport.capital, sizing_mode=sizing_mode_override.strip().lower()),
             )
         self.passport = passport
         self.app_cfg = app_cfg
@@ -106,17 +113,38 @@ class NewsInterpreterBacktester:
         self.classifier = ClassifierFactory.create(passport.classifier)
         self.exit_mgr = ImpulseExitManager(passport.exit_management)
 
-    def _compute_pre_event_atr(self, symbol: str, entry_target_ms: int) -> Optional[float]:
+    def _compute_pre_event_atr_and_open(
+        self, symbol: str, entry_target_ms: int
+    ) -> Tuple[Optional[float], Optional[float]]:
         sl_cfg = self.passport.stop_loss
         if sl_cfg.mode != "atr":
-            return None
+            return None, None
         try:
             bars = self._klines_fn(
-                symbol, sl_cfg.atr.timeframe, 0, entry_target_ms - 1, sl_cfg.atr.period + 5
+                symbol, sl_cfg.atr.timeframe, 0, entry_target_ms, sl_cfg.atr.period + 6
             )
-            return compute_atr_from_klines(bars, sl_cfg.atr.period)
+            if not bars:
+                return None, None
+            # Последняя свеча до/на момент entry_target_ms — опорный 15m open для 15m Insider Анти-FOMO
+            open_15m = float(bars[-1][1]) if len(bars[-1]) > 1 else None
+            closed = bars[:-1] if len(bars) > (sl_cfg.atr.period + 1) else bars
+            atr_val = compute_atr_from_klines(closed, sl_cfg.atr.period)
+            return atr_val, open_15m
         except Exception:
-            return None
+            return None, None
+
+    def _resolve_notional(self, symbol: str, side: SideType, entry_px: float, stop_calc: AtrStopCalculator) -> float:
+        cap = self.passport.capital
+        if cap.sizing_mode == "risk_parity_atr":
+            return stop_calc.calculate_risk_parity_notional(
+                symbol=symbol,
+                side=side,
+                entry_price=entry_px,
+                risk_per_trade_usd=cap.risk_parity_risk_per_trade_usd,
+                min_notional_usd=cap.risk_parity_min_notional_usd,
+                max_notional_usd=cap.risk_parity_max_notional_usd,
+            )
+        return cap.fixed_notional_usd
 
     def _simulate_on_agg_trades(
         self,
@@ -135,15 +163,16 @@ class NewsInterpreterBacktester:
         hold_sec = self.passport.exit_management.max_hold_sec or 900.0
         post_window_ms = int(max(hold_sec, 900.0) * 1000.0) + 30_000
 
-        atr_val = self._compute_pre_event_atr(symbol, entry_target_ms)
+        atr_val, open_15m = self._compute_pre_event_atr_and_open(symbol, entry_target_ms)
         if atr_val is not None:
             stop_calc.set_atr(symbol, atr_val)
+        if open_15m is not None:
+            stop_calc.set_bar_open(symbol, open_15m)
 
         ticks = self._agg_trades_fn(symbol, entry_target_ms - pre_window_ms, entry_target_ms + post_window_ms)
         if not ticks:
             return None, "NO_AGG_TRADES"
 
-        # 1. Прогреваем RollingMarketState тиками ДО входа (для 3s/60s/ATR Анти-FOMO)
         entry_idx = -1
         for i, (ts, px, qty, is_bm) in enumerate(ticks):
             if ts < entry_target_ms:
@@ -157,7 +186,6 @@ class NewsInterpreterBacktester:
         entry_ts, raw_entry_px, entry_qty_tick, entry_bm = ticks[entry_idx]
         market_state.on_agg_trade(AggTradeTick(symbol, raw_entry_px, entry_qty_tick, entry_ts, entry_bm))
 
-        # 2. Боевой MicrostructureGate (Cooldown + 3s/60s/ATR Анти-FOMO; стакан выключен конфигом)
         gate_dec = gate.evaluate(symbol, side, event, now_ms=entry_ts, check_event_age=False)
         if not gate_dec.allowed:
             return None, gate_dec.reason
@@ -170,7 +198,7 @@ class NewsInterpreterBacktester:
             if tp_ratio is not None
             else None
         )
-        notional = self.passport.capital.fixed_notional_usd
+        notional = self._resolve_notional(symbol, side, entry_px, stop_calc)
         qty = notional / entry_px
         deadline_ms = entry_ts + int(hold_sec * 1000.0)
 
@@ -193,9 +221,8 @@ class NewsInterpreterBacktester:
             peak_volume_usd=0.0,
             entry_atr=atr_val,
         )
-        gate.record_entry(symbol, now_ms=entry_ts)
+        gate.record_entry(symbol, now_ms=entry_ts, side=side)
 
-        # 3. Тиковый прогон 5-слойного ImpulseExitManager по реальным aggTrades
         vol_win = self.passport.exit_management.impulse_exhaustion.volume_window_sec
         exit_ts = ticks[-1][0]
         exit_px = ticks[-1][1]
@@ -274,6 +301,7 @@ class NewsInterpreterBacktester:
         tier0_pass = 0
         tier1_signals = 0
         blocked_cd = 0
+        blocked_burst = 0
         blocked_fomo = 0
         skipped_nodata = 0
 
@@ -309,6 +337,8 @@ class NewsInterpreterBacktester:
             elif skip_reason:
                 if skip_reason.startswith("COOLDOWN"):
                     blocked_cd += 1
+                elif skip_reason.startswith("CORR_BURST"):
+                    blocked_burst += 1
                 elif "ANTI_CHASE" in skip_reason:
                     blocked_fomo += 1
                 else:
@@ -345,6 +375,7 @@ class NewsInterpreterBacktester:
             tier0_passed=tier0_pass,
             tier1_signals=tier1_signals,
             blocked_by_cooldown=blocked_cd,
+            blocked_by_corr_burst=blocked_burst,
             blocked_by_antifomo=blocked_fomo,
             skipped_no_data=skipped_nodata,
             executed_trades=len(results),
@@ -372,121 +403,20 @@ class NewsInterpreterBacktester:
         return summary
 
 
-def _build_breaking_tape_events() -> List[NewsEvent]:
-    """
-    Реальные breaking-моменты и официальные SEC EDGAR Form 8-K (с точностью до секунды)
-    за ноябрь 2026 — прогоняются по 100% реальным тикам aggTrades Binance Vision.
-    Устраняет баг Google News RSS (который округляет старые статьи до 08:00:00 UTC).
-    """
-    def _ms(iso_utc: str) -> int:
-        return int(datetime.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).timestamp() * 1000)
-
-    raw = [
-        (
-            "brk_nvda_exit_1", "tree_news_ws", "BreakingWire", "2026-11-11T21:55:00Z",
-            "BREAKING: NVIDIA CEO Jensen Huang resigns immediately amid board dispute",
-            "NVIDIA CEO Jensen Huang steps down effective immediately; CFO Colette Kress named interim CEO.",
-            None, (), ("NVDAUSDT",),
-        ),
-        (
-            "brk_nvda_exit_2", "synoptic_ws", "WSJ", "2026-11-11T22:28:00Z",
-            "BREAKING: Nvidia confirms Jensen Huang ousted as CEO in emergency board vote",
-            "Official board statement confirms Nvidia CEO Jensen Huang ousted; guidance cut risk.",
-            None, (), ("NVDAUSDT",),
-        ),
-        (
-            "brk_nvda_8k_exit", "sec_edgar", "SEC EDGAR", "2026-11-12T13:52:41Z",
-            "SEC Form 8-K: NVIDIA Corp Item 5.02 Departure of CEO Jensen Huang",
-            "NVIDIA Corp filed official Form 8-K Item 5.02 confirming CEO Jensen Huang resigned.",
-            "8-K", ("5.02", "9.01"), ("NVDAUSDT",),
-        ),
-        (
-            "brk_nvda_return_1", "tree_news_ws", "BreakingWire", "2026-11-23T13:55:00Z",
-            "BREAKING: NVIDIA board reinstates Jensen Huang as CEO effective immediately",
-            "Nvidia board reverses decision and reinstates Jensen Huang as CEO.",
-            None, (), ("NVDAUSDT",),
-        ),
-        (
-            "brk_nvda_8k_return", "sec_edgar", "SEC EDGAR", "2026-11-23T13:57:54Z",
-            "SEC Form 8-K: NVIDIA Corp Item 5.02 Reinstatement of CEO Jensen Huang",
-            "NVIDIA Corp filed official Form 8-K Item 5.02: board reinstates Jensen Huang as CEO.",
-            "8-K", ("5.02", "9.01"), ("NVDAUSDT",),
-        ),
-        (
-            "brk_nvda_return_cnbc", "google_news_rss", "CNBC", "2026-11-23T13:59:23Z",
-            "Jensen Huang reinstated as Nvidia CEO. Stock skyrockets 31% - CNBC",
-            "Nvidia board reinstates Jensen Huang as CEO.",
-            None, (), ("NVDAUSDT",),
-        ),
-        (
-            "brk_nvda_return_pol", "google_news_rss", "Politico", "2026-11-23T14:56:00Z",
-            "Nvidia board reinstates Huang as CEO - Politico",
-            "Nvidia board reinstates Jensen Huang as CEO.",
-            None, (), ("NVDAUSDT",),
-        ),
-        (
-            "brk_trump_tariff_dump", "truth_social", "realDonaldTrump", "2026-11-20T15:00:00Z",
-            "BREAKING: President Trump imposes tariffs on China and EU trading partners",
-            "White House announces new tariff hike; risk assets and TRUMP token react sharply.",
-            None, (), ("TRUMPUSDT",),
-        ),
-        (
-            "brk_mstr_tariff_dump", "synoptic_ws", "Reuters", "2026-11-20T15:00:30Z",
-            "BREAKING: MicroStrategy faces sharp selloff deepens amid Trump tariff threat",
-            "Strategy Inc (MSTR) bitcoin treasury proxy drops on tariff shock.",
-            None, (), ("MSTRUSDT",),
-        ),
-        (
-            "brk_trump_reversal_rally", "truth_social", "realDonaldTrump", "2026-11-23T13:55:00Z",
-            "BREAKING: President Trump pauses tariffs and backs crypto strategic reserve exemption",
-            "White House signals tariff pause and strategic reserve support.",
-            None, (), ("TRUMPUSDT",),
-        ),
-        (
-            "brk_mstr_rally", "tree_news_ws", "Bloomberg", "2026-11-23T13:55:10Z",
-            "BREAKING: MicroStrategy Strategy Inc announces acquired bitcoin strategic reserve expansion",
-            "Michael Saylor confirms Strategy Inc purchases bitcoin alongside market reversal.",
-            None, (), ("MSTRUSDT",),
-        ),
-        (
-            "brk_doge_rally", "tree_news_ws", "XWire", "2026-11-23T13:55:15Z",
-            "BREAKING: Elon Musk signals Dogecoin X Payments partnership exemption approved",
-            "Dogecoin spikes on X Payments and macro risk-on reversal.",
-            None, (), ("DOGEUSDT",),
-        ),
-        (
-            "brk_tsla_rally", "synoptic_ws", "Reuters", "2026-11-23T14:00:00Z",
-            "BREAKING: Tesla Elon Musk raises guidance on Cybercab robotaxi record deliveries",
-            "Tesla beats estimates and raises guidance for December Cybercab deliveries.",
-            None, (), ("TSLAUSDT",),
-        ),
-    ]
-    out: List[NewsEvent] = []
-    for eid, src, auth, ts_iso, title, body, form, items, syms in raw:
-        t_ms = _ms(ts_iso)
-        out.append(
-            NewsEvent(
-                event_id=eid, source=src, author=auth, title=title, body=body, url=None,
-                source_ts_ms=t_ms, recv_ts_ms=t_ms + 50,
-                sec_form_type=form, sec_items=items, raw_symbols=syms,
-            )
-        )
-    return out
-
-
 def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Тиковый бэктест интерпретатора новостей на реальных aggTrades Binance Futures")
     p.add_argument(
         "--mode",
-        choices=("breaking", "rss"),
+        choices=("breaking", "stress", "rss"),
         default="breaking",
-        help="breaking = реальные секунды breaking-событий и SEC 8-K; rss = лента Google News RSS + SEC 8-K",
+        help="breaking = чистая breaking-лента; stress = breaking + грязные ловушки; rss = Google News RSS + SEC 8-K",
     )
     p.add_argument("--days", type=int, default=30, help="Глубина исторической ленты новостей в днях (для --mode rss)")
     p.add_argument("--limit", type=int, default=140, help="Максимум новостей для загрузки (для --mode rss)")
-    p.add_argument("--notional", type=float, default=200.0, help="Размер позиции на сделку в USD для наглядности бэктеста ($200)")
+    p.add_argument("--notional", type=float, default=200.0, help="Фиксированный notional на сделку в USD ($200)")
+    p.add_argument("--sizing-mode", default=None, help="Переопределить sizing.mode (fixed|risk_parity_atr)")
     p.add_argument("--entry-delay-sec", type=float, default=0.0, help="Имитация лага входа после публикации (сек)")
-    p.add_argument("--engine", default=None, help="Переопределить Tier-1 движок (rule_lexicon|onnx_encoder|slm_logit|fast_api)")
+    p.add_argument("--engine", default=None, help="Переопределить Tier-1 движок (rule_lexicon|hybrid|onnx_encoder|slm_logit|fast_api)")
     p.add_argument("--tg", action="store_true", help="Отправить сводку бэктеста в Telegram")
     return p.parse_args(argv)
 
@@ -508,14 +438,15 @@ async def run_backtest_cli(argv: Optional[Sequence[str]] = None) -> BacktestSumm
 
     events: List[NewsEvent] = []
     if args.mode == "breaking":
-        events.extend(_build_breaking_tape_events())
+        events.extend(build_breaking_tape_events())
+    elif args.mode == "stress":
+        events.extend(build_stress_tape_events())
     else:
         user_agent = os.environ.get(app_cfg["news_feeds"]["sec_edgar"]["user_agent_env"], "NewsImpulseBot/1.0 contact@example.com")
         cik_map = {ent.sec_cik: sym for sym, ent in passport.watchlist_entities.items() if ent.sec_cik}
         fetcher = HistoricalNewsFetcher(user_agent=user_agent)
         events.extend(fetcher.fetch_sec_edgar_submissions_8k(cik_map, days=args.days, max_per_cik=3))
         rss_events = fetcher.fetch_google_news_rss(NewsInterpreterBacktester.BACKTEST_QUERIES, days=args.days, max_per_query=15)
-        # Отсекаем статьи Google News старше 7 дней с округлённым фейковым временем 08:00:00 UTC
         events.extend(
             ev for ev in rss_events
             if datetime.datetime.fromtimestamp(ev.source_ts_ms / 1000.0, tz=datetime.timezone.utc).strftime("%H:%M:%S") != "08:00:00"
@@ -538,6 +469,7 @@ async def run_backtest_cli(argv: Optional[Sequence[str]] = None) -> BacktestSumm
         agg_trades_fn=agg_store.get_trades_window,
         reports_dir=bot_dir / "ANALYTICS" / "REPORTS",
         notional_usd=args.notional,
+        sizing_mode_override=args.sizing_mode,
         entry_delay_sec=args.entry_delay_sec,
         engine_override=args.engine,
     )
@@ -549,11 +481,10 @@ async def run_backtest_cli(argv: Optional[Sequence[str]] = None) -> BacktestSumm
         tg = TelegramAdapter(token=tok, chat_ids=allowed)
         if tg.is_ready and allowed:
             await tg.send_alert(
-                f"📈 <b>aggTrades News Backtest ({args.days}d, {summary.engine})</b>\n"
-                f"Воронка: raw=<code>{summary.total_events}</code> → dedup=<code>-{summary.dropped_duplicates}</code> "
-                f"→ T1=<code>{summary.tier1_signals}</code> → trades=<b>{summary.executed_trades}</b>\n"
-                f"Точность (+15m): <b>{summary.directional_accuracy_pct:.1f}%</b> | WR: <b>{summary.winrate_pct:.1f}%</b> | PF: <b>{summary.profit_factor:.2f}</b>\n"
-                f"Net PnL: <b>${summary.net_pnl_usd:+.3f}</b> | Exits: <code>{summary.exit_reasons}</code>"
+                f"📈 <b>aggTrades News Backtest ({args.mode}, {summary.engine})</b>\n"
+                f"Equity: <b>${summary.start_equity_usd:,.2f} → ${summary.final_equity_usd:,.2f}</b> "
+                f"(Net <b>${summary.net_pnl_usd:+.2f}</b> | ROI <b>{summary.roi_pct:+.2f}%</b>)\n"
+                f"WR: <b>{summary.winrate_pct:.1f}%</b> | PF: <b>{summary.profit_factor:.2f}</b> | MaxDD: <b>${summary.max_drawdown_usd:.2f}</b>"
             )
             await tg.aclose()
     return summary

@@ -21,6 +21,9 @@ class CapitalConfig:
     sizing_mode: str
     reinvest_notional_equity_ratio: float
     fixed_notional_usd: float
+    risk_parity_risk_per_trade_usd: float = 5.0
+    risk_parity_min_notional_usd: float = 10.0
+    risk_parity_max_notional_usd: float = 500.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +69,10 @@ class ClassifierConfig:
     fast_api_model: Optional[str]
     fast_api_key_env: str
     fast_api_timeout_sec: float
+    polarity_flip_terms: Tuple[str, ...] = ()
+    polarity_flip_window_chars: int = 36
+    hybrid_fallback_engine: str = "fast_api"
+    hybrid_fast_min_confidence_ratio: float = 0.88
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +91,9 @@ class MicrostructureGateConfig:
     min_top_book_notional_usd: Optional[float]
     symbol_cooldown_sec: float
     rolling_history_sec: float
+    max_15m_chase_atr_multiplier: Optional[float] = None
+    same_direction_burst_window_sec: float = 120.0
+    max_same_direction_burst_entries: Optional[int] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +103,7 @@ class EntryExecutionConfig:
     order_type: OrderKind
     ioc_slippage_cap_ratio: float
     exit_on_opposite_news: bool
+    auto_ioc_above_notional_usd: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +266,7 @@ class StrictConfigLoader:
         sz_mode = str(sz_raw["mode"]).strip().lower()
         reinv_raw = sz_raw["reinvest"]
         fix_raw = sz_raw["fixed"]
+        rp_raw = sz_raw["risk_parity_atr"]
         max_pos_raw = slot_cfg["max_open_positions"]
 
         capital = CapitalConfig(
@@ -264,6 +276,9 @@ class StrictConfigLoader:
             sizing_mode=sz_mode,
             reinvest_notional_equity_ratio=float(reinv_raw["notional_equity_ratio"]),
             fixed_notional_usd=float(fix_raw["notional_usd"]),
+            risk_parity_risk_per_trade_usd=float(rp_raw["risk_per_trade_usd"]),
+            risk_parity_min_notional_usd=float(rp_raw["min_notional_usd"]),
+            risk_parity_max_notional_usd=float(rp_raw["max_notional_usd"]),
         )
         symbols = tuple(str(s).upper().strip() for s in slot_cfg["symbols"])
 
@@ -307,11 +322,17 @@ class StrictConfigLoader:
             fast_api_model=str(cl_raw["fast_api_model"]) if cl_raw["fast_api_model"] is not None else None,
             fast_api_key_env=str(cl_raw["fast_api_key_env"]).strip(),
             fast_api_timeout_sec=float(cl_raw["fast_api_timeout_sec"]),
+            polarity_flip_terms=tuple(str(t).strip() for t in cl_raw["polarity_flip_terms"]),
+            polarity_flip_window_chars=int(cl_raw["polarity_flip_window_chars"]),
+            hybrid_fallback_engine=str(cl_raw["hybrid_fallback_engine"]).strip().lower(),
+            hybrid_fast_min_confidence_ratio=float(cl_raw["hybrid_fast_min_confidence_ratio"]),
         )
 
         mg_raw = raw["microstructure_gate"]
         min_book = mg_raw["min_top_book_notional_usd"]
         chase_atr = mg_raw["max_chase_atr_multiplier"]
+        chase_15m = mg_raw["max_15m_chase_atr_multiplier"]
+        max_burst = mg_raw["max_same_direction_burst_entries"]
         gate = MicrostructureGateConfig(
             max_event_age_ms=int(mg_raw["max_event_age_ms"]),
             max_quote_age_ms=int(mg_raw["max_quote_age_ms"]),
@@ -325,16 +346,21 @@ class StrictConfigLoader:
             min_top_book_notional_usd=float(min_book) if min_book is not None else None,
             symbol_cooldown_sec=float(mg_raw["symbol_cooldown_sec"]),
             rolling_history_sec=float(mg_raw["rolling_history_sec"]),
+            max_15m_chase_atr_multiplier=float(chase_15m) if chase_15m is not None else None,
+            same_direction_burst_window_sec=float(mg_raw["same_direction_burst_window_sec"]),
+            max_same_direction_burst_entries=int(max_burst) if max_burst is not None else None,
         )
 
         ee_raw = raw["entry_execution"]
         ord_type = str(ee_raw["order_type"]).upper().strip()
         if ord_type not in ("LIMIT_IOC", "MARKET"):
             raise ValueError(f"Unsupported entry_execution.order_type: {ord_type}")
+        auto_ioc = ee_raw["auto_ioc_above_notional_usd"]
         entry_exec = EntryExecutionConfig(
             order_type=ord_type,  # type: ignore[arg-type]
             ioc_slippage_cap_ratio=float(ee_raw["ioc_slippage_cap_ratio"]),
             exit_on_opposite_news=bool(ee_raw["exit_on_opposite_news"]),
+            auto_ioc_above_notional_usd=float(auto_ioc) if auto_ioc is not None else None,
         )
 
         sl_raw = raw["stop_loss"]
@@ -415,16 +441,18 @@ class StrictConfigLoader:
             raise ValueError("Strategy symbols list must not be empty")
         if p.capital.start_balance_usd <= 0.0:
             raise ValueError("start_balance_usd must be positive")
-        if p.capital.sizing_mode not in ("reinvest", "fixed"):
+        if p.capital.sizing_mode not in ("reinvest", "fixed", "risk_parity_atr"):
             raise ValueError(f"Unsupported sizing.mode: {p.capital.sizing_mode}")
         if p.capital.sizing_mode == "reinvest" and p.capital.reinvest_notional_equity_ratio <= 0.0:
             raise ValueError("reinvest.notional_equity_ratio must be positive")
         if p.capital.sizing_mode == "fixed" and p.capital.fixed_notional_usd <= 0.0:
             raise ValueError("fixed.notional_usd must be positive")
+        if p.capital.sizing_mode == "risk_parity_atr" and p.capital.risk_parity_risk_per_trade_usd <= 0.0:
+            raise ValueError("risk_parity_atr.risk_per_trade_usd must be positive")
         if p.capital.max_open_positions is not None and p.capital.max_open_positions < 1:
             raise ValueError("max_open_positions must be >= 1 or null")
 
-        if p.classifier.engine not in ("rule_lexicon", "onnx_encoder", "slm_logit", "fast_api"):
+        if p.classifier.engine not in ("rule_lexicon", "hybrid", "onnx_encoder", "slm_logit", "fast_api"):
             raise ValueError(f"Unsupported classifier.engine: {p.classifier.engine}")
         if not (0.0 < p.classifier.min_confidence_ratio <= 1.0):
             raise ValueError("classifier.min_confidence_ratio must be in (0, 1]")

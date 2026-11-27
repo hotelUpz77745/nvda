@@ -201,6 +201,11 @@
         },
         "fixed": {
           "notional_usd": 20.0
+        },
+        "risk_parity_atr": {
+          "risk_per_trade_usd": 5.0,
+          "min_notional_usd": 10.0,
+          "max_notional_usd": 500.0
         }
       },
       "symbols": [

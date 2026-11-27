@@ -1,10 +1,11 @@
 # Path: NewsBot/MICROSTRUCTURE/microstructure_gate.py
-# Role: Анти-FOMO (процентный + ATR-нормированный), свежесть, пост-входной кулдаун и опциональные проверки стакана
+# Role: Анти-FOMO (3с/60с/ATR + 15m инсайд), пост-входной кулдаун, защита от корреляционного залпа и опциональный стакан
 
 from __future__ import annotations
 
 import time
-from typing import Callable, Dict, Optional
+from collections import deque
+from typing import Callable, Deque, Dict, Optional, Tuple
 
 from NewsBot.CORE.config_loader import MicrostructureGateConfig
 from NewsBot.CORE.models import GateDecision, NewsEvent, SideType
@@ -17,9 +18,10 @@ class MicrostructureGate:
     Обязательный предохранитель перед входом по новости (< 0.2 мс):
     1. Event Freshness: блокирует старые новости (> max_event_age_ms);
     2. Пост-входной Cooldown: блокирует повторный вход по тикеру в течение symbol_cooldown_sec;
-    3. Quote Freshness: проверяет наличие свежей цены (@bookTicker или @aggTrade);
-    4. Опциональные проверки стакана (orderbook_guards_enabled=true): спред и глубина лучшего уровня;
-    5. Анти-FOMO (Anti-Chase): короткое окно (3с), макро-окно (60с) и ATR-нормированный порог (2.0 * ATR).
+    3. Correlation Burst Guard: не открывает больше max_same_direction_burst_entries однонаправленных позиций за burst-окно;
+    4. Quote Freshness: проверяет наличие свежей цены (@bookTicker или @aggTrade);
+    5. Опциональные проверки стакана (orderbook_guards_enabled=true): спред и глубина лучшего уровня;
+    6. Анти-FOMO: короткое окно (3с), макро-окно (60с), ATR-порог (2*ATR) и 15m Insider-порог (4*ATR от 15m open).
     """
 
     def __init__(
@@ -34,10 +36,26 @@ class MicrostructureGate:
         self.stop_calc = stop_calc
         self._now_ms_fn = now_ms_fn
         self._last_entry_ms: Dict[str, int] = {}
+        self._recent_entries: Deque[Tuple[int, str, SideType]] = deque()
 
-    def record_entry(self, symbol: str, now_ms: Optional[int] = None) -> None:
+    def record_entry(
+        self,
+        symbol: str,
+        now_ms: Optional[int] = None,
+        side: Optional[SideType] = None,
+    ) -> None:
         ts = int(now_ms) if now_ms is not None else self._now_ms_fn()
-        self._last_entry_ms[symbol.upper().strip()] = ts
+        sym = symbol.upper().strip()
+        self._last_entry_ms[sym] = ts
+        if side is not None:
+            self._recent_entries.append((ts, sym, side))
+            self._prune_burst(ts)
+
+    def _prune_burst(self, now_ms: int) -> None:
+        win_ms = int(self.cfg.same_direction_burst_window_sec * 1000.0)
+        cutoff = now_ms - win_ms
+        while self._recent_entries and self._recent_entries[0][0] < cutoff:
+            self._recent_entries.popleft()
 
     def evaluate(
         self,
@@ -68,7 +86,18 @@ class MicrostructureGate:
                 ts, None, None, None, event_age_ms, None,
             )
 
-        # 3. Свежесть рыночной цены (@bookTicker либо @aggTrade)
+        # 3. Защита от корреляционного залпа (максимум N однонаправленных входов за burst-окно)
+        if self.cfg.max_same_direction_burst_entries is not None:
+            self._prune_burst(ts)
+            same_dir = sum(1 for _t, _s, s_side in self._recent_entries if s_side == side)
+            if same_dir >= self.cfg.max_same_direction_burst_entries:
+                return GateDecision(
+                    False,
+                    f"CORR_BURST_LIMIT({same_dir}>={self.cfg.max_same_direction_burst_entries}_{side})",
+                    ts, None, None, None, event_age_ms, None,
+                )
+
+        # 4. Свежесть рыночной цены (@bookTicker либо @aggTrade)
         latest = self.market_state.get_latest_price_and_ts(sym)
         if latest is None:
             return GateDecision(False, "NO_MARKET_PRICE", ts, None, None, None, event_age_ms, None)
@@ -90,7 +119,7 @@ class MicrostructureGate:
         short_delta = self.market_state.get_price_delta_ratio(sym, self.cfg.chase_window_sec, ts)
         macro_delta = self.market_state.get_price_delta_ratio(sym, self.cfg.macro_chase_window_sec, ts)
 
-        # 4. Опциональные проверки стакана (по умолчанию выключены для паритета с aggTrades)
+        # 5. Опциональные проверки стакана (по умолчанию выключены для паритета с aggTrades)
         if self.cfg.orderbook_guards_enabled:
             if book is None or spread is None or top_notional is None:
                 return GateDecision(False, "NO_BOOK_TICKER", ts, None, short_delta, macro_delta, event_age_ms, None)
@@ -105,7 +134,7 @@ class MicrostructureGate:
                     ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
                 )
 
-        # 5. Анти-FOMO (короткое и макро окна в долях)
+        # 6. Анти-FOMO (короткое и макро окна в долях)
         signed_short = (short_delta if side == "LONG" else -short_delta) if short_delta is not None else 0.0
         if signed_short > self.cfg.max_chase_move_ratio:
             return GateDecision(
@@ -120,16 +149,30 @@ class MicrostructureGate:
                 ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
             )
 
-        # 6. ATR-нормированный Анти-FOMO (если ATR загружен в снапшоте)
-        if self.cfg.max_chase_atr_multiplier is not None and self.stop_calc is not None and macro_delta is not None:
+        # 7. ATR-нормированный Анти-FOMO (60с) + 15m Pre-News Insider Анти-FOMO
+        if self.stop_calc is not None and cur_px > 0.0:
             atr_val = self.stop_calc.get_atr(sym)
-            if atr_val is not None and atr_val > 0.0 and cur_px > 0.0:
-                move_abs = signed_macro * cur_px
-                atr_limit = self.cfg.max_chase_atr_multiplier * atr_val
-                if move_abs > atr_limit:
-                    return GateDecision(
-                        False, f"ANTI_CHASE_ATR({move_abs:.4g}>{self.cfg.max_chase_atr_multiplier}xATR={atr_limit:.4g})",
-                        ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
-                    )
+            if atr_val is not None and atr_val > 0.0:
+                if self.cfg.max_chase_atr_multiplier is not None and macro_delta is not None:
+                    move_abs = signed_macro * cur_px
+                    atr_limit = self.cfg.max_chase_atr_multiplier * atr_val
+                    if move_abs > atr_limit:
+                        return GateDecision(
+                            False,
+                            f"ANTI_CHASE_ATR({move_abs:.4g}>{self.cfg.max_chase_atr_multiplier}xATR={atr_limit:.4g})",
+                            ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
+                        )
+
+                if self.cfg.max_15m_chase_atr_multiplier is not None:
+                    open_15m = self.stop_calc.get_bar_open(sym)
+                    if open_15m is not None and open_15m > 0.0:
+                        move_15m = (cur_px - open_15m) if side == "LONG" else (open_15m - cur_px)
+                        limit_15m = self.cfg.max_15m_chase_atr_multiplier * atr_val
+                        if move_15m > limit_15m:
+                            return GateDecision(
+                                False,
+                                f"ANTI_CHASE_15M_INSIDER({move_15m:.4g}>{self.cfg.max_15m_chase_atr_multiplier}xATR={limit_15m:.4g})",
+                                ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
+                            )
 
         return GateDecision(True, "PASS", ts, spread, short_delta, macro_delta, event_age_ms, top_notional)

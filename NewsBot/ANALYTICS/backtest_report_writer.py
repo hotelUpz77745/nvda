@@ -51,6 +51,7 @@ class BacktestSummary:
     tier0_passed: int
     tier1_signals: int
     blocked_by_cooldown: int
+    blocked_by_corr_burst: int
     blocked_by_antifomo: int
     skipped_no_data: int
     executed_trades: int
@@ -100,12 +101,12 @@ class BacktestReportWriter:
             f"# News Impulse aggTrades Backtest Report ({ts_tag} UTC)",
             "",
             "## 1. Конфигурация прогона",
-            f"- **Engine Tier-1:** `{s.engine}` | **Order:** `{self.passport.entry_execution.order_type}` | **Size:** `${self.passport.capital.fixed_notional_usd:.2f}`",
+            f"- **Engine Tier-1:** `{s.engine}` | **Order:** `{self.passport.entry_execution.order_type}` (Auto-IOC `>=${self.passport.entry_execution.auto_ioc_above_notional_usd}`) | **Sizing:** `{self.passport.capital.sizing_mode}` (`${self.passport.capital.fixed_notional_usd:.2f}` / risk `${self.passport.capital.risk_parity_risk_per_trade_usd:.2f}`)",
             f"- **Virtual SL:** `{sl.mode}` (`{sl.atr.multiplier}xATR {sl.atr.timeframe} p={sl.atr.period}`) | **Orderbook Guards:** `{self.passport.microstructure_gate.orderbook_guards_enabled}`",
             f"- **Breakeven:** `max({be.trigger_atr_multiplier}xATR, +{be.trigger_profit_ratio*100:.2f}%) -> +{be.offset_profit_ratio*100:.2f}%` | **EarlyKill:** `{ek.check_after_sec:.0f}s (< +{ek.min_favorable_move_ratio*100:.2f}%)`",
             f"- **Exhaustion:** stall `{ex.peak_stall_sec:.0f}s`, vol_decay `<={ex.volume_decay_ratio}x` (`{ex.volume_window_sec:.0f}s`)",
             f"- **Trailing:** act=`max({tr.activation_atr_multiplier}xATR, {tr.activation_fixed_ratio*100:.1f}%)`, cb=`max({tr.callback_atr_multiplier}xATR, {tr.callback_fixed_ratio*100:.1f}%)`",
-            f"- **Cooldown:** `{self.passport.microstructure_gate.symbol_cooldown_sec:.0f}s` | **ATR Anti-FOMO:** `{self.passport.microstructure_gate.max_chase_atr_multiplier}xATR`",
+            f"- **Cooldown:** `{self.passport.microstructure_gate.symbol_cooldown_sec:.0f}s` | **CorrBurst:** `{self.passport.microstructure_gate.max_same_direction_burst_entries}/{self.passport.microstructure_gate.same_direction_burst_window_sec:.0f}s` | **Anti-FOMO:** `60s={self.passport.microstructure_gate.max_chase_atr_multiplier}xATR`, `15m={self.passport.microstructure_gate.max_15m_chase_atr_multiplier}xATR`",
             "",
             "## 2. Воронка и ключевые метрики",
             "| Метрика | Значение |",
@@ -113,7 +114,7 @@ class BacktestReportWriter:
             f"| Всего новостей | {s.total_events} |",
             f"| Отсеяно антидублём (Level 1) | {s.dropped_duplicates} |",
             f"| Прошли Tier-0 / Tier-1 сигналы | {s.tier0_passed} / {s.tier1_signals} |",
-            f"| Блок Cooldown (Level 2) / Anti-FOMO / Нет тиков | {s.blocked_by_cooldown} / {s.blocked_by_antifomo} / {s.skipped_no_data} |",
+            f"| Блок Cooldown / CorrBurst / Anti-FOMO / Нет тиков | {s.blocked_by_cooldown} / {s.blocked_by_corr_burst} / {s.blocked_by_antifomo} / {s.skipped_no_data} |",
             f"| Исполнено тиковых сделок | **{s.executed_trades}** |",
             f"| Точность направления интерпретатора (+15m) | **{s.directional_accuracy_pct:.1f}%** ({s.directional_hits} HIT / {s.directional_misses} MISS) |",
             f"| Winrate / Profit Factor | **{s.winrate_pct:.1f}%** ({s.trades_win}W/{s.trades_loss}L) / **{s.profit_factor:.2f}** |",
@@ -178,8 +179,8 @@ class BacktestReportWriter:
         )
         self.logger.info(
             f"FUNNEL : raw={s.total_events} -> dedup_drop={s.dropped_duplicates} -> T0={s.tier0_passed} -> "
-            f"T1={s.tier1_signals} -> cd_block={s.blocked_by_cooldown} / fomo_block={s.blocked_by_antifomo} / "
-            f"nodata={s.skipped_no_data} -> EXECUTED={s.executed_trades}"
+            f"T1={s.tier1_signals} -> cd={s.blocked_by_cooldown} / burst={s.blocked_by_corr_burst} / "
+            f"fomo={s.blocked_by_antifomo} / nodata={s.skipped_no_data} -> EXECUTED={s.executed_trades}"
         )
         self.logger.info(
             f"EQUITY : Start=${s.start_equity_usd:,.2f} -> Final=${s.final_equity_usd:,.2f} | "

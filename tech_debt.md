@@ -94,3 +94,18 @@ python -m unittest discover -s tests -v
 Что оценивало новости в демо — алгоритм или ИИ?
 Сейчас в impulse_core_v1.json стоит "engine": "rule_lexicon" — это чистый детерминированный алгоритм БЕЗ ИИ (автомат Ахо-Корасика + словари триггеров/бычьих/медвежьих слов + формула confidence / impact).
 ИИ-движки (onnx_encoder, slm_logit, fast_api) уже написаны как плагины, но не активны, пока вы не подключите локальные веса или ключ Groq/Cerebras.
+
+
+### ADR-006: Концептуальное усиление — защита от двойных отрицаний, Hybrid AI, 15m Insider Anti-FOMO, CorrBurst, ATR Risk-Parity и Auto-IOC Shield
+- **Проблемы, выявленные при аудите концепта:**
+  1. `rule_lexicon` мог ошибаться на двойных отрицаниях (`does not intend to reinstate`, `declines to dismiss`) и смешанных отчётах (`beats estimates, cuts guidance`).
+  2. Не было бесшовного гибридного Tier-1 (`<0.3мс` на очевидных событиях + ИИ на неоднозначных).
+  3. 60-секундный Анти-FOMO не ловил инсайд-движение за 5–15 минут до новости.
+  4. Синхронные сигналы по одной макро-новости могли дать 3–4 коррелированных стопа и неравный денежный риск в `$`.
+  5. На крупных сайзах (`>= $1,000`) голый `MARKET` рисковал проскальзыванием в 1-ю секунду новости.
+- **Решение:**
+  1. В `RuleLexiconClassifier` внедрён `polarity_flip_terms` (переворачивает ближайший глагол/маркер в окне `16` символов и отключает слепой `hard_rule_bypass`) + приоритет `cuts guidance` в смешанных отчётах.
+  2. Добавлен `HybridNewsClassifier` (`classifier.engine = "hybrid"`): мгновенный `rule_lexicon` на очевидных сигналах + автоматическая эскалация неоднозначных в `onnx_encoder` / `fast_api` / `slm_logit` (безопасный fallback если ИИ не настроен).
+  3. В `AtrStopCalculator` + `MicrostructureGate` добавлены `15m Pre-News Insider Anti-FOMO` (`max_15m_chase_atr_multiplier = 4.0` от открытия 15m свечи, 0 доп. HTTP-запросов) и `Correlation Burst Guard` (`max_same_direction_burst_entries = 2` за `120с`).
+  4. В `sizing` добавлен 3-й режим `risk_parity_atr` (`risk_per_trade_usd = 5.0`, `min = $10`, `max = $500`) + в `PrecomputedOrderCache` встроен `Auto-IOC Slippage Shield` (`auto_ioc_above_notional_usd = 1000.0`).
+  5. Исключён `BTCUSDT` из `NewsBot` и `NewsPaper` (оставлены 6 точечных новостных тикеров); `RollingMarketState` переведён на `O(1)` посекундные бакеты объёма `@aggTrade`; в `news_backtest.py` добавлен стресс-режим `--mode stress` и режим `--sizing-mode risk_parity_atr`.

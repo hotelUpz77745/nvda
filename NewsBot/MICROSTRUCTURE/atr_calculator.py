@@ -1,5 +1,5 @@
 # Path: NewsBot/MICROSTRUCTURE/atr_calculator.py
-# Role: Кэш расчёта ATR по свечам Binance Futures и вычисления стоп-лосса (2*ATR / ratio / none, вне Hot Path)
+# Role: Кэш расчёта ATR и 15m open-цены по свечам Binance Futures, виртуальный SL и ATR Risk-Parity сайзинг (O(1) в Hot Path)
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ KlinesFetcherFn = Callable[[str, str, int], List[List[Any]]]
 
 def compute_atr_from_klines(klines: Sequence[Sequence[Any]], period: int) -> Optional[float]:
     """
-    Считает True Range и Wilder/SMA ATR по массиву Binance klines:
+    Считает True Range и Wilder ATR по массиву Binance klines:
     каждая строка: [open_time, open, high, low, close, ...].
     """
     n = int(period)
@@ -43,11 +43,11 @@ def compute_atr_from_klines(klines: Sequence[Sequence[Any]], period: int) -> Opt
 
 class AtrStopCalculator:
     """
-    Хранит в памяти актуальные значения ATR для символов вочлиста и вычисляет стоп-лосс за O(1):
-    - обновление ATR выполняется фоновой задачей по REST klines строго ВНЕ Hot Path;
-    - при mode='atr' считает entry -/+ atr_multiplier * atr (с fallback на fixed_ratio до загрузки ATR);
-    - при mode='ratio' считает entry * (1 -/+ fixed_ratio);
-    - при mode='none' возвращает None.
+    Хранит в памяти актуальные значения ATR и цены открытия текущей 15m свечи (0 доп. HTTP-запросов):
+    - обновление ATR выполняется до старта цикла и фоновой задачей по REST klines строго ВНЕ Hot Path;
+    - calculate_stop_loss(): O(1) расчёт виртуального SL (2*ATR / fixed_pct_from_entry / none);
+    - calculate_risk_parity_notional(): расчёт notional для равного риска в USD на каждую сделку;
+    - get_bar_open(): опорная цена открытия текущей 15m свечи для 15m Pre-News Insider Анти-FOMO.
     """
 
     def __init__(
@@ -61,6 +61,7 @@ class AtrStopCalculator:
         self._klines_fetcher = klines_fetcher
         self.logger = UnifiedLogger("AtrStopCalc")
         self._atr_by_symbol: Dict[str, float] = {}
+        self._bar_open_by_symbol: Dict[str, float] = {}
         self._task: Optional[asyncio.Task[None]] = None
 
     def set_atr(self, symbol: str, atr_value: float) -> None:
@@ -69,6 +70,13 @@ class AtrStopCalculator:
 
     def get_atr(self, symbol: str) -> Optional[float]:
         return self._atr_by_symbol.get(symbol.upper().strip())
+
+    def set_bar_open(self, symbol: str, open_price: float) -> None:
+        if open_price > 0.0:
+            self._bar_open_by_symbol[symbol.upper().strip()] = float(open_price)
+
+    def get_bar_open(self, symbol: str) -> Optional[float]:
+        return self._bar_open_by_symbol.get(symbol.upper().strip())
 
     def refresh_symbols_sync(self, symbols: Iterable[str]) -> Dict[str, float]:
         if self.cfg.mode != "atr" or self._klines_fetcher is None:
@@ -81,6 +89,13 @@ class AtrStopCalculator:
                 continue
             try:
                 klines = self._klines_fetcher(sym, self.cfg.atr.timeframe, limit)
+                if klines:
+                    try:
+                        open_px = float(klines[-1][1])
+                        if open_px > 0.0:
+                            self._bar_open_by_symbol[sym] = open_px
+                    except (IndexError, TypeError, ValueError):
+                        pass
                 closed_klines = klines[:-1] if len(klines) > (self.cfg.atr.period + 1) else klines
                 atr_val = compute_atr_from_klines(closed_klines, self.cfg.atr.period)
                 if atr_val is not None:
@@ -143,3 +158,27 @@ class AtrStopCalculator:
         if self.spec_manager.has_spec(sym):
             return self.spec_manager.round_price(sym, raw_sl)
         return round(raw_sl, 6)
+
+    def calculate_risk_parity_notional(
+        self,
+        symbol: str,
+        side: SideType,
+        entry_price: float,
+        risk_per_trade_usd: float,
+        min_notional_usd: float,
+        max_notional_usd: float,
+    ) -> float:
+        """
+        ATR Risk-Parity сайзинг: подбирает notional так, чтобы срабатывание виртуального SL
+        приводило к одинаковому убытку risk_per_trade_usd на любом тикере.
+        """
+        if entry_price <= 0.0 or risk_per_trade_usd <= 0.0:
+            return max(0.0, float(min_notional_usd))
+        sl_px = self.calculate_stop_loss(symbol, side, entry_price)
+        if sl_px is None:
+            return max(0.0, float(min_notional_usd))
+        sl_dist_ratio = abs(entry_price - sl_px) / entry_price
+        if sl_dist_ratio <= 1e-6:
+            return max(0.0, float(min_notional_usd))
+        raw_notional = float(risk_per_trade_usd) / sl_dist_ratio
+        return max(float(min_notional_usd), min(float(max_notional_usd), raw_notional))

@@ -222,7 +222,7 @@
       "_desc_max_open_positions": "Максимум одновременно открытых импульсных позиций (3 из вочлиста)",
       "sizing": {
         "mode": "fixed",
-        "_desc_mode": "Режим сайзинга: 'fixed' (фиксированный USD) | 'reinvest' (доля от текущего equity)",
+        "_desc_mode": "Режим сайзинга: 'fixed' (фиксированный USD) | 'reinvest' (доля equity) | 'risk_parity_atr' (равный риск в $ от 2*ATR)",
         "leverage_display": 10,
         "_desc_leverage_display": "ТОЛЬКО ПОДСВЕТКА (в расчётах сайза и вызовах API не участвует; плечо/маржа на бирже не трогаются)",
         "reinvest": {
@@ -232,6 +232,14 @@
         "fixed": {
           "notional_usd": 20.0,
           "_desc_notional_usd": "Фиксированный notional 1 импульсного входа в USDT (20.0 = $20)"
+        },
+        "risk_parity_atr": {
+          "risk_per_trade_usd": 5.0,
+          "_desc_risk_per_trade_usd": "Фиксированный денежный риск на 1 сделку при срабатывании стопа в USDT (5.0 = риск $5 на сделку)",
+          "min_notional_usd": 10.0,
+          "_desc_min_notional_usd": "Нижний потолок notional при ATR Risk-Parity в USDT (10.0 = $10)",
+          "max_notional_usd": 500.0,
+          "_desc_max_notional_usd": "Верхний потолок notional при ATR Risk-Parity в USDT (500.0 = $500)"
         }
       },
       "symbols": [
