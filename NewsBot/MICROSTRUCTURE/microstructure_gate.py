@@ -37,6 +37,16 @@ class MicrostructureGate:
         self._now_ms_fn = now_ms_fn
         self._last_entry_ms: Dict[str, int] = {}
         self._recent_entries: Deque[Tuple[int, str, SideType]] = deque()
+        self._story_seen_ms: Dict[Tuple[str, SideType], int] = {}
+        self._rss_sources = frozenset(s.strip().lower() for s in cfg.rss_story_sources if s.strip())
+
+    def _is_rss_story_source(self, source: str) -> bool:
+        if not self._rss_sources:
+            return False
+        return source.strip().lower() in self._rss_sources
+
+    def _mark_story_seen(self, symbol: str, side: SideType, ts_ms: int) -> None:
+        self._story_seen_ms[(symbol.upper().strip(), side)] = int(ts_ms)
 
     def record_entry(
         self,
@@ -50,6 +60,7 @@ class MicrostructureGate:
         if side is not None:
             self._recent_entries.append((ts, sym, side))
             self._prune_burst(ts)
+            self._mark_story_seen(sym, side, ts)
 
     def _prune_burst(self, now_ms: int) -> None:
         win_ms = int(self.cfg.same_direction_burst_window_sec * 1000.0)
@@ -85,6 +96,18 @@ class MicrostructureGate:
                 False, f"COOLDOWN_ACTIVE({rem_sec:.1f}s_left)",
                 ts, None, None, None, event_age_ms, None,
             )
+
+        # 2б. Длинный Story-Cooldown (12-24ч) для RSS-перепечаток по паре (тикер, направление)
+        is_rss_src = self._is_rss_story_source(event.source)
+        if is_rss_src and self.cfg.rss_story_cooldown_sec is not None:
+            story_cd_ms = int(self.cfg.rss_story_cooldown_sec * 1000.0)
+            prev_story_ms = self._story_seen_ms.get((sym, side))
+            if prev_story_ms is not None and (ts - prev_story_ms) < story_cd_ms:
+                rem_h = (story_cd_ms - (ts - prev_story_ms)) / 3_600_000.0
+                return GateDecision(
+                    False, f"RSS_STORY_COOLDOWN({rem_h:.1f}h_left)",
+                    ts, None, None, None, event_age_ms, None,
+                )
 
         # 3. Защита от корреляционного залпа (максимум N однонаправленных входов за burst-окно)
         if self.cfg.max_same_direction_burst_entries is not None:
@@ -137,6 +160,8 @@ class MicrostructureGate:
         # 6. Анти-FOMO (короткое и макро окна в долях)
         signed_short = (short_delta if side == "LONG" else -short_delta) if short_delta is not None else 0.0
         if signed_short > self.cfg.max_chase_move_ratio:
+            if is_rss_src:
+                self._mark_story_seen(sym, side, ts)
             return GateDecision(
                 False, f"ANTI_CHASE_SHORT_WIN({signed_short:.4f}>{self.cfg.max_chase_move_ratio:.4f})",
                 ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
@@ -144,6 +169,8 @@ class MicrostructureGate:
 
         signed_macro = (macro_delta if side == "LONG" else -macro_delta) if macro_delta is not None else 0.0
         if signed_macro > self.cfg.max_macro_chase_move_ratio:
+            if is_rss_src:
+                self._mark_story_seen(sym, side, ts)
             return GateDecision(
                 False, f"ANTI_CHASE_MACRO_WIN({signed_macro:.4f}>{self.cfg.max_macro_chase_move_ratio:.4f})",
                 ts, spread, short_delta, macro_delta, event_age_ms, top_notional,
@@ -157,6 +184,8 @@ class MicrostructureGate:
                     move_abs = signed_macro * cur_px
                     atr_limit = self.cfg.max_chase_atr_multiplier * atr_val
                     if move_abs > atr_limit:
+                        if is_rss_src:
+                            self._mark_story_seen(sym, side, ts)
                         return GateDecision(
                             False,
                             f"ANTI_CHASE_ATR({move_abs:.4g}>{self.cfg.max_chase_atr_multiplier}xATR={atr_limit:.4g})",
@@ -169,6 +198,8 @@ class MicrostructureGate:
                         move_15m = (cur_px - open_15m) if side == "LONG" else (open_15m - cur_px)
                         limit_15m = self.cfg.max_15m_chase_atr_multiplier * atr_val
                         if move_15m > limit_15m:
+                            if is_rss_src:
+                                self._mark_story_seen(sym, side, ts)
                             return GateDecision(
                                 False,
                                 f"ANTI_CHASE_15M_INSIDER({move_15m:.4g}>{self.cfg.max_15m_chase_atr_multiplier}xATR={limit_15m:.4g})",

@@ -154,13 +154,14 @@ class TestConceptHardening(unittest.TestCase):
 
         # 2. Correlation Burst Guard: макс 2 однонаправленных входа за 120с -> 3-й LONG блокируется, SHORT разрешён
         stop_calc.set_bar_open("NVDAUSDT", 145.0)
+        ev_ws = NewsEvent("ins2", "tree_news_ws", "Wire", "BREAKING: Nvidia reinstates Huang", "", None, 60_000, 60_010)
         gate.record_entry("TRUMPUSDT", now_ms=60_000, side="LONG")
         gate.record_entry("MSTRUSDT", now_ms=60_010, side="LONG")
-        dec_burst = gate.evaluate("NVDAUSDT", "LONG", ev, now_ms=60_050)
+        dec_burst = gate.evaluate("NVDAUSDT", "LONG", ev_ws, now_ms=60_050)
         self.assertFalse(dec_burst.allowed)
         self.assertIn("CORR_BURST_LIMIT", dec_burst.reason)
 
-        dec_short = gate.evaluate("NVDAUSDT", "SHORT", ev, now_ms=60_050)
+        dec_short = gate.evaluate("NVDAUSDT", "SHORT", ev_ws, now_ms=60_050)
         self.assertTrue(dec_short.allowed)
 
     def test_atr_risk_parity_sizing_and_auto_ioc_slippage_shield(self) -> None:
@@ -197,6 +198,107 @@ class TestConceptHardening(unittest.TestCase):
         assert t_big is not None
         self.assertEqual(t_big.order_type, "LIMIT_IOC")
         self.assertIsNotNone(t_big.limit_price)
+
+    def test_editorial_filter_contextual_returns_and_local_nlp_semi_smart(self) -> None:
+        clf = RuleLexiconClassifier(self.passport.classifier)
+
+        # 1. Голое "Returns" ("34% Annual MSTR Returns While Strategy Sits $12B Underwater") -> НЕ LONG!
+        ev_mstr = NewsEvent(
+            "ed1", "google_news_rss", "Bitcoin News",
+            "Saylor Boasts 34% Annual MSTR Returns While Strategy Sits $12B Underwater - Bitcoin News",
+            "", None, 1000, 1010, raw_symbols=("MSTRUSDT",),
+        )
+        m_mstr = PrefilterMatch(ev_mstr, ("MSTRUSDT",), ("bitcoin",), None, None, 1012)
+        v_mstr = asyncio.run(clf.classify(m_mstr, "MSTRUSDT"))
+        self.assertEqual(v_mstr.side, "NEUTRAL")
+        self.assertTrue(v_mstr.is_rumor)
+
+        # 2. Обзорная статья про "ousted founders" + "Here’s How" + "outlook" + вопрос '?' -> блок!
+        for idx, bad_title in enumerate(
+            [
+                "Jensen Huang joins the small club of ousted founders who got their jobs back - Business Insider",
+                "Trump Wanted Nvidia’s Chief Reinstated. Here’s How He Succeeded. - The New York Times",
+                "Bitcoin outlook as Trump prepares new tariffs on China and EU - Crypto News",
+                "Trump Aims to Keep Leverage Over Xi With 40% China Tariff Threat - Bloomberg.com",
+                "Will Nvidia Rally After China Chip News? - MarketWatch",
+            ]
+        ):
+            ev = NewsEvent(f"ed_bad_{idx}", "google_news_rss", "Press", bad_title, "", None, 1000 + idx, 1010 + idx)
+            m = PrefilterMatch(ev, ("NVDAUSDT",), ("CEO",), None, None, 1012 + idx)
+            v = asyncio.run(clf.classify(m, "NVDAUSDT"))
+            self.assertEqual(v.side, "NEUTRAL", msg=f"Should block editorial headline: {bad_title}")
+            self.assertTrue(v.is_rumor)
+
+        # 3. Контекстный "Huang returns as Nvidia CEO" -> всё ещё чистый LONG!
+        ev_ret = NewsEvent(
+            "ctx_ret", "tree_news_ws", "Reuters",
+            "BREAKING: Huang returns as Nvidia CEO after board vote",
+            "", None, 2000, 2010, raw_symbols=("NVDAUSDT",),
+        )
+        m_ret = self.prefilter.evaluate(ev_ret)
+        self.assertIsNotNone(m_ret)
+        assert m_ret is not None
+        v_ret = asyncio.run(clf.classify(m_ret, "NVDAUSDT"))
+        self.assertEqual(v_ret.side, "LONG")
+
+        # 4. Полуумный локальный VADER вытягивает нестандартный breaking на WS, но НЕ лезет в маркет-рекап на RSS
+        ev_unseen = NewsEvent(
+            "nlp_rescue", "tree_news_ws", "Wire",
+            "BREAKING: Nvidia stock plunges after shocking board crisis",
+            "", None, 3000, 3010, raw_symbols=("NVDAUSDT",),
+        )
+        m_unseen = PrefilterMatch(ev_unseen, ("NVDAUSDT",), ("CEO",), None, None, 3012)
+        v_unseen = asyncio.run(clf.classify(m_unseen, "NVDAUSDT"))
+        self.assertEqual(v_unseen.side, "SHORT")
+        self.assertIn("vader_nlp", v_unseen.reason)
+
+        ev_rss_wrap = NewsEvent(
+            "rss_wrap", "google_news_rss", "Decrypt",
+            "Bitcoin Falls Further as Inflation, Trump Tariffs and AI Selloff Rattle Markets - Decrypt",
+            "", None, 3100, 3110, raw_symbols=("TRUMPUSDT",),
+        )
+        m_rss_wrap = PrefilterMatch(ev_rss_wrap, ("TRUMPUSDT",), ("tariffs",), None, None, 3112)
+        v_rss_wrap = asyncio.run(clf.classify(m_rss_wrap, "TRUMPUSDT"))
+        self.assertEqual(v_rss_wrap.side, "NEUTRAL")
+
+    def test_fuzzy_dedup_and_24h_rss_story_cooldown(self) -> None:
+        from NewsBot.INGESTION.deduplicator import EventDeduplicator
+
+        # 1. RapidFuzz ловит перепечатку PBS vs Politico, но НЕ склеивает противоположные resigns vs reinstates
+        dedup = EventDeduplicator(ring_size=100, ttl_sec=3600.0)
+        ev_pbs = NewsEvent("p1", "google_news_rss", "PBS", "Nvidia board unanimously reinstates Jensen Huang as CEO and chairman - PBS", "", None, 1000, 1010)
+        ev_pol = NewsEvent("p2", "google_news_rss", "Politico", "Nvidia board reinstates Huang as CEO - Politico", "", None, 2000, 2010)
+        ev_opp = NewsEvent("p3", "tree_news_ws", "Wire", "BREAKING: NVIDIA CEO Jensen Huang resigns immediately amid board dispute", "", None, 3000, 3010)
+        self.assertFalse(dedup.is_duplicate(ev_pbs))
+        self.assertTrue(dedup.is_duplicate(ev_pol))
+        self.assertFalse(dedup.is_duplicate(ev_opp))
+
+        # 2. 24ч RSS Story-Cooldown: после ANTI_CHASE на CNBC перепечатка NBC через 7ч блокируется, а breaking WS — нет
+        ms = RollingMarketState(120.0)
+        stop_calc = AtrStopCalculator(self.passport.stop_loss, self.spec_mgr)
+        gate = MicrostructureGate(self.passport.microstructure_gate, ms, stop_calc=stop_calc)
+        stop_calc.set_atr("NVDAUSDT", 2.0)
+        stop_calc.set_bar_open("NVDAUSDT", 136.0)
+        ms.on_agg_trade(AggTradeTick("NVDAUSDT", 146.0, 5.0, 60_000, False))
+
+        ev_cnbc = NewsEvent("r_cnbc", "google_news_rss", "CNBC", "Nvidia reinstates Huang - CNBC", "", None, 60_000, 60_010)
+        dec1 = gate.evaluate("NVDAUSDT", "LONG", ev_cnbc, now_ms=60_050, check_event_age=False)
+        self.assertFalse(dec1.allowed)
+        self.assertIn("ANTI_CHASE_15M_INSIDER", dec1.reason)
+
+        # Спустя 7 часов новая 15m свеча спокойна, но RSS-повтор по (NVDAUSDT, LONG) заблокирован на 24ч!
+        ts_7h = 60_050 + 7 * 3_600_000
+        stop_calc.set_bar_open("NVDAUSDT", 145.5)
+        ms.on_agg_trade(AggTradeTick("NVDAUSDT", 146.0, 5.0, ts_7h, False))
+        ev_nbc = NewsEvent("r_nbc", "google_news_rss", "NBC", "Huang reinstated as CEO - NBC", "", None, ts_7h, ts_7h + 10)
+        dec2 = gate.evaluate("NVDAUSDT", "LONG", ev_nbc, now_ms=ts_7h + 50, check_event_age=False)
+        self.assertFalse(dec2.allowed)
+        self.assertIn("RSS_STORY_COOLDOWN", dec2.reason)
+
+        # А вот живой breaking WS (tree_news_ws) или противоположный SHORT не блокируются RSS Story-Cooldown!
+        ev_ws = NewsEvent("ws_1", "tree_news_ws", "Wire", "BREAKING: NVDA new catalyst", "", None, ts_7h, ts_7h + 10)
+        dec3 = gate.evaluate("NVDAUSDT", "LONG", ev_ws, now_ms=ts_7h + 50, check_event_age=False)
+        self.assertTrue(dec3.allowed)
 
 
 if __name__ == "__main__":

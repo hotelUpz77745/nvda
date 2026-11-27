@@ -11,6 +11,11 @@ from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 from NewsBot.CORE.models import NewsEvent
 
+try:
+    from rapidfuzz import fuzz as _rf_fuzz
+except ImportError:  # pragma: no cover
+    _rf_fuzz = None  # type: ignore[assignment]
+
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
 _PUBLISHER_SUFFIX_RE = re.compile(r"\s+(?:-|–|—|\|)\s+[^-–—|]{2,40}$")
@@ -37,6 +42,8 @@ class EventDeduplicator:
         ring_size: int,
         ttl_sec: float,
         now_fn: Callable[[], float] = time.monotonic,
+        fuzzy_threshold_ratio: float = 0.88,
+        fuzzy_ring_limit: int = 250,
     ):
         if int(ring_size) < 1:
             raise ValueError("dedup_ring_size must be >= 1")
@@ -45,9 +52,12 @@ class EventDeduplicator:
         self.ring_size: int = int(ring_size)
         self.ttl_sec: float = float(ttl_sec)
         self._now_fn = now_fn
+        self.fuzzy_threshold_pct: float = float(fuzzy_threshold_ratio) * 100.0
+        self.fuzzy_ring_limit: int = max(10, int(fuzzy_ring_limit))
 
         self._order: Deque[Tuple[str, float]] = deque()
         self._seen: Dict[str, float] = {}
+        self._recent_titles: Deque[Tuple[str, float]] = deque()
         self.total_checked: int = 0
         self.total_duplicates: int = 0
 
@@ -106,6 +116,21 @@ class EventDeduplicator:
             key, ts = self._order.popleft()
             if self._seen.get(key) == ts:
                 del self._seen[key]
+        while self._recent_titles and (
+            len(self._recent_titles) > self.fuzzy_ring_limit or self._recent_titles[0][1] < cutoff
+        ):
+            self._recent_titles.popleft()
+
+    def _is_fuzzy_duplicate(self, clean_title: str, now_mono: float) -> bool:
+        if _rf_fuzz is None or not clean_title or len(clean_title.split()) < 4:
+            return False
+        cutoff = now_mono - self.ttl_sec
+        for prev_title, ts in reversed(self._recent_titles):
+            if ts < cutoff:
+                continue
+            if float(_rf_fuzz.token_set_ratio(clean_title, prev_title)) >= self.fuzzy_threshold_pct:
+                return True
+        return False
 
     def is_duplicate(self, event: NewsEvent) -> bool:
         """Возвращает True если событие (или его перепечатка) уже встречалось, иначе регистрирует его."""
@@ -124,8 +149,16 @@ class EventDeduplicator:
                 self.total_duplicates += 1
                 return True
 
+        clean_title = self.normalize_text(event.title or event.body)
+        # Официальные SEC 8-K не отсекаем нечётким матчингом (они могут уточнять форму 8-K по тому же тикеру)
+        if event.sec_form_type != "8-K" and self._is_fuzzy_duplicate(clean_title, now_mono):
+            self.total_duplicates += 1
+            return True
+
         for fp in fingerprints:
             self._seen[fp] = now_mono
             self._order.append((fp, now_mono))
+        if clean_title and len(clean_title.split()) >= 4 and event.sec_form_type != "8-K":
+            self._recent_titles.append((clean_title, now_mono))
         self._evict_expired(now_mono)
         return False

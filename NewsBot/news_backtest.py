@@ -335,7 +335,7 @@ class NewsInterpreterBacktester:
             if res is not None:
                 results.append(res)
             elif skip_reason:
-                if skip_reason.startswith("COOLDOWN"):
+                if skip_reason.startswith(("COOLDOWN", "RSS_STORY_COOLDOWN")):
                     blocked_cd += 1
                 elif skip_reason.startswith("CORR_BURST"):
                     blocked_burst += 1

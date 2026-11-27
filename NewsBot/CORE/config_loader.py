@@ -73,6 +73,11 @@ class ClassifierConfig:
     polarity_flip_window_chars: int = 36
     hybrid_fallback_engine: str = "fast_api"
     hybrid_fast_min_confidence_ratio: float = 0.88
+    editorial_terms: Tuple[str, ...] = ()
+    local_nlp_enabled: bool = True
+    local_nlp_conflict_threshold: float = 0.35
+    local_nlp_rescue_threshold: float = 0.60
+    local_nlp_fuzzy_threshold_ratio: float = 0.88
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +99,8 @@ class MicrostructureGateConfig:
     max_15m_chase_atr_multiplier: Optional[float] = None
     same_direction_burst_window_sec: float = 120.0
     max_same_direction_burst_entries: Optional[int] = None
+    rss_story_cooldown_sec: Optional[float] = None
+    rss_story_sources: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,6 +336,11 @@ class StrictConfigLoader:
             polarity_flip_window_chars=int(cl_raw["polarity_flip_window_chars"]),
             hybrid_fallback_engine=str(cl_raw["hybrid_fallback_engine"]).strip().lower(),
             hybrid_fast_min_confidence_ratio=float(cl_raw["hybrid_fast_min_confidence_ratio"]),
+            editorial_terms=tuple(str(t).strip() for t in cl_raw["editorial_terms"]),
+            local_nlp_enabled=bool(cl_raw["local_nlp_enabled"]),
+            local_nlp_conflict_threshold=float(cl_raw["local_nlp_conflict_threshold"]),
+            local_nlp_rescue_threshold=float(cl_raw["local_nlp_rescue_threshold"]),
+            local_nlp_fuzzy_threshold_ratio=float(cl_raw["local_nlp_fuzzy_threshold_ratio"]),
         )
 
         mg_raw = raw["microstructure_gate"]
@@ -336,6 +348,7 @@ class StrictConfigLoader:
         chase_atr = mg_raw["max_chase_atr_multiplier"]
         chase_15m = mg_raw["max_15m_chase_atr_multiplier"]
         max_burst = mg_raw["max_same_direction_burst_entries"]
+        rss_story_cd = mg_raw["rss_story_cooldown_sec"]
         gate = MicrostructureGateConfig(
             max_event_age_ms=int(mg_raw["max_event_age_ms"]),
             max_quote_age_ms=int(mg_raw["max_quote_age_ms"]),
@@ -352,6 +365,8 @@ class StrictConfigLoader:
             max_15m_chase_atr_multiplier=float(chase_15m) if chase_15m is not None else None,
             same_direction_burst_window_sec=float(mg_raw["same_direction_burst_window_sec"]),
             max_same_direction_burst_entries=int(max_burst) if max_burst is not None else None,
+            rss_story_cooldown_sec=float(rss_story_cd) if rss_story_cd is not None else None,
+            rss_story_sources=tuple(str(s).strip().lower() for s in mg_raw["rss_story_sources"] if str(s).strip()),
         )
 
         ee_raw = raw["entry_execution"]
@@ -474,6 +489,8 @@ class StrictConfigLoader:
             raise ValueError("microstructure_gate.max_chase_atr_multiplier must be positive or null")
         if mg.rolling_history_sec < mg.macro_chase_window_sec:
             raise ValueError("microstructure_gate.rolling_history_sec must be >= macro_chase_window_sec")
+        if mg.rss_story_cooldown_sec is not None and mg.rss_story_cooldown_sec <= 0.0:
+            raise ValueError("microstructure_gate.rss_story_cooldown_sec must be positive or null")
 
         sl = p.stop_loss
         if sl.mode not in ("atr", "fixed_pct_from_entry", "none"):
