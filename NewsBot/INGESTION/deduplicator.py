@@ -7,7 +7,7 @@ import hashlib
 import re
 import time
 from collections import deque
-from typing import Callable, Deque, Dict, List, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 from NewsBot.CORE.models import NewsEvent
 
