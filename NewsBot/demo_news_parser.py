@@ -33,6 +33,7 @@ from NewsBot.CORE.models import ClassificationVerdict, NewsEvent, PrefilterMatch
 from NewsBot.INGESTION.deduplicator import EventDeduplicator
 from NewsBot.INGESTION.sec_edgar_feed import SecEdgarConfig, SecEdgarFeed
 from NewsBot.PREFILTER.entity_mapper import EntityWatchlistMapper
+from NewsBot.PREFILTER.explainer import NewsScoringExplainer, XRayTrace
 from NewsBot.TG.tg_adapter import TelegramAdapter, resolve_tg_token_from_env
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -48,7 +49,7 @@ def _fmt_utc(ts_ms: int) -> str:
 
 @dataclass(frozen=True, slots=True)
 class DemoEvalRecord:
-    """Подробный результат прохождения одной новости через парсер, Tier-0 и Tier-1."""
+    """Подробный результат прохождения одной новости через парсер, Tier-0, Tier-1 и X-Ray разбор."""
 
     event: NewsEvent
     is_duplicate: bool
@@ -58,6 +59,7 @@ class DemoEvalRecord:
     tier1_ms: float
     final_decision: str
     final_reason: str
+    xray: Optional[XRayTrace] = None
 
 
 class HistoricalNewsFetcher:
@@ -337,6 +339,7 @@ class NewsPipelineDemoRunner:
             prefilter_cfg=passport.prefilter,
         )
         self.classifier = ClassifierFactory.create(passport.classifier)
+        self.explainer = NewsScoringExplainer(passport, self.prefilter, self.classifier)
         self.tg_adapter = tg_adapter
 
     async def evaluate_events(
@@ -347,10 +350,19 @@ class NewsPipelineDemoRunner:
     ) -> List[DemoEvalRecord]:
         records: List[DemoEvalRecord] = []
         cl_cfg = self.passport.classifier
+        self.logger.info("=" * 84)
+        self.logger.info(f"РЕЖИМ ОЦЕНКИ: {self.explainer._engine_badge()}")
+        self.logger.info(
+            f"ПОРОГИ: min_confidence_ratio={cl_cfg.min_confidence_ratio:.2f} | "
+            f"min_impact_score={cl_cfg.min_impact_score}/10 | "
+            f"proximity<={self.passport.prefilter.proximity_max_chars} chars | "
+            f"negation_win<={self.passport.prefilter.negation_window_chars} chars"
+        )
+        self.logger.info("=" * 84)
 
         for idx, ev in enumerate(events, 1):
             if self.dedup.is_duplicate(ev):
-                rec = DemoEvalRecord(ev, True, None, 0.0, None, 0.0, "DUPLICATE", "DROPPED_BY_DEDUP")
+                rec = DemoEvalRecord(ev, True, None, 0.0, None, 0.0, "DUPLICATE", "DROPPED_BY_DEDUP", None)
                 records.append(rec)
                 self._log_record(idx, rec)
                 continue
@@ -360,7 +372,8 @@ class NewsPipelineDemoRunner:
             t0_ms = (time.perf_counter() - t0) * 1000.0
 
             if match is None:
-                rec = DemoEvalRecord(ev, False, None, t0_ms, None, 0.0, "SKIP_TIER0", "NO_ENTITY_OR_NEGATED")
+                xray = self.explainer.explain(ev, None, None)
+                rec = DemoEvalRecord(ev, False, None, t0_ms, None, 0.0, "SKIP_TIER0", "NO_ENTITY_OR_NEGATED", xray)
                 records.append(rec)
                 self._log_record(idx, rec)
                 continue
@@ -380,7 +393,8 @@ class NewsPipelineDemoRunner:
             else:
                 decision, reason = f"SIGNAL_{verdict.side}", verdict.reason
 
-            rec = DemoEvalRecord(ev, False, match, t0_ms, verdict, t1_ms, decision, reason)
+            xray = self.explainer.explain(ev, match, verdict)
+            rec = DemoEvalRecord(ev, False, match, t0_ms, verdict, t1_ms, decision, reason, xray)
             records.append(rec)
             self._log_record(idx, rec)
 
@@ -394,29 +408,37 @@ class NewsPipelineDemoRunner:
     def _log_record(self, idx: int, rec: DemoEvalRecord) -> None:
         ev = rec.event
         body_preview = ev.body[:280] + ("..." if len(ev.body) > 280 else "")
-        sep = "-" * 78
+        sep = "-" * 84
         self.logger.info(sep)
-        self.logger.info(f"[#{idx}] SOURCE={ev.source} ({ev.author}) | DATE={_fmt_utc(ev.source_ts_ms)} | ID={ev.event_id}")
-        self.logger.info(f"  TITLE : {ev.title}")
-        self.logger.info(f"  BODY  : {body_preview}")
+        self.logger.info(f"[#{idx}] SOURCE={ev.source} ({ev.author}) | DATE={_fmt_utc(ev.source_ts_ms)}")
+        self.logger.info(f"  ЗАГОЛОВОК : {ev.title}")
+        self.logger.info(f"  ТЕЛО      : {body_preview}")
         if rec.is_duplicate:
-            self.logger.info("  DEDUP : DUPLICATE -> отброшено")
+            self.logger.info("  ШАГ 1 DEDUP : ДУБЛИКАТ (уже встречался) -> ОТБРОШЕНО")
             return
-        if rec.prefilter_match is None:
-            self.logger.info(f"  TIER-0: DROPPED ({rec.final_reason}) | {rec.tier0_ms:.3f} ms")
-            return
-        m = rec.prefilter_match
+        xr = rec.xray
+        assert xr is not None
         self.logger.info(
-            f"  TIER-0: PASS | symbols={list(m.matched_symbols)} | terms={list(m.matched_terms)[:6]} | "
-            f"hard_rule={m.hard_rule_side} | {rec.tier0_ms:.3f} ms"
+            f"  ШАГ 2 TIER-0 (Ахо-Корасик, {rec.tier0_ms:.2f} ms):\n"
+            f"     • Алиасы тикеров : {list(xr.alias_hits_desc) or 'НЕ НАЙДЕНЫ'}\n"
+            f"     • Триггер-слова  : {list(xr.trigger_hits_desc) or 'НЕ НАЙДЕНЫ'}\n"
+            f"     • Proximity dist : {xr.min_proximity_chars} chars (лимит <= {self.passport.prefilter.proximity_max_chars})\n"
+            f"     • Стоп-отрицания : {list(xr.negation_hits_desc) or 'нет'} | Hard-фраза: {xr.hard_phrase_desc or 'нет'} | SEC 8-K: {list(ev.sec_items) or 'нет'}"
         )
+        if rec.prefilter_match is None:
+            self.logger.info(f"  ИТОГ TIER-0 : ОТСЕЯНО ({rec.final_reason})")
+            return
         assert rec.verdict is not None
         v = rec.verdict
         self.logger.info(
-            f"  TIER-1: engine={v.engine} | side={v.side} | conf={v.confidence_ratio:.2f} | "
-            f"impact={v.impact_score}/10 | rumor={v.is_rumor} | reason={v.reason} | {rec.tier1_ms:.3f} ms"
+            f"  ШАГ 3 TIER-1 ({v.engine}, {rec.tier1_ms:.2f} ms):\n"
+            f"     • Бычьи маркеры  : {list(xr.bull_hits) or 'нет'}\n"
+            f"     • Медвежьи марк. : {list(xr.bear_hits) or 'нет'} | Слухи: {list(xr.rumor_hits) or 'нет'}\n"
+            f"     • Формула расчёта: {xr.formula_breakdown}"
         )
-        self.logger.info(f"  RESULT: >>> {rec.final_decision} ({v.symbol}) | {rec.final_reason} <<<")
+        self.logger.info(f"  ИТОГ СИГНАЛА: >>> {rec.final_decision} ({v.symbol}) <<<")
+        if rec.final_decision.startswith("SIGNAL_"):
+            self.logger.info(f"  ШАГ 4 ПЛАН  : {xr.trade_preview}")
 
     def _log_summary(self, records: Sequence[DemoEvalRecord]) -> None:
         total = len(records)

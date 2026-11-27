@@ -90,7 +90,9 @@
   "telegram": {
     "enabled": true,
     "_desc_enabled": "true = Telegram-панель для NewsPaper (токен TG_TOKEN_PAPER в .env)",
-    "allowed_users": []
+    "allowed_users": [
+      610822492
+    ]
   },
   "delisting_detector": {
     "enabled": true,
@@ -101,17 +103,42 @@
     "sec_per_hour": 3600.0,
     "notify_telegram": true,
     "quote_asset": "USDT",
-    "exchange_active_statuses": ["TRADING", "PENDING_TRADING"],
+    "exchange_active_statuses": [
+      "TRADING",
+      "PENDING_TRADING"
+    ],
     "news_catalog_id": 161,
     "news_page_no": 1,
     "news_page_size": 15,
     "news_http_timeout_sec": 10.0,
-    "news_keywords": ["futures", "perpetual"],
+    "news_keywords": [
+      "futures",
+      "perpetual"
+    ],
     "news_ticker_regex": "\\b[A-Z0-9]{2,15}\\b",
     "news_ticker_stopwords": [
-      "UTC", "THE", "AND", "FOR", "BINANCE", "SPOT", "FUTURES", "NOTICE",
-      "DELIST", "DELISTING", "REMOVAL", "MARGIN", "LOAN", "CONTRACT",
-      "PERPETUAL", "WITH", "USD", "USDT", "FDUSD", "BUSD", "USDC", "API"
+      "UTC",
+      "THE",
+      "AND",
+      "FOR",
+      "BINANCE",
+      "SPOT",
+      "FUTURES",
+      "NOTICE",
+      "DELIST",
+      "DELISTING",
+      "REMOVAL",
+      "MARGIN",
+      "LOAN",
+      "CONTRACT",
+      "PERPETUAL",
+      "WITH",
+      "USD",
+      "USDT",
+      "FDUSD",
+      "BUSD",
+      "USDC",
+      "API"
     ]
   },
   "watchdog": {
@@ -170,11 +197,20 @@
         "mode": "fixed",
         "leverage_display": 10,
         "reinvest": {
-          "notional_equity_ratio": 0.25
+          "notional_equity_ratio": 0.02
         },
         "fixed": {
-          "notional_usd": 200.0
+          "notional_usd": 20.0
         }
+      },
+      "stop_loss": {
+        "mode": "atr",
+        "_desc_mode": "Режим виртуального стоп-лосса: 'atr' (atr_multiplier * ATR) | 'ratio' (фиксированная доля) | 'none' (без SL)",
+        "atr_timeframe": "15m",
+        "atr_period": 14,
+        "atr_multiplier": 2.0,
+        "atr_refresh_sec": 900.0,
+        "fixed_ratio": 0.015
       },
       "symbols": [
         "NVDAUSDT",

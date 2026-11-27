@@ -139,6 +139,27 @@ class BinanceFuturesRestClient:
             return []
         return [row for row in symbols if isinstance(row, dict) and isinstance(row.get("symbol"), str)]
 
+    def get_klines(
+        self,
+        symbol: str,
+        interval: str,
+        start_time_ms: Optional[int] = None,
+        end_time_ms: Optional[int] = None,
+        limit: int = 100,
+    ) -> List[List[Any]]:
+        """GET /fapi/v1/klines (для фонового расчёта ATR и исторического новостного бэктеста)."""
+        params: Dict[str, Any] = {
+            "symbol": symbol.upper().strip(),
+            "interval": str(interval).strip(),
+            "limit": int(limit),
+        }
+        if start_time_ms is not None:
+            params["startTime"] = int(start_time_ms)
+        if end_time_ms is not None:
+            params["endTime"] = int(end_time_ms)
+        data = self._request("GET", "/fapi/v1/klines", params=params, signed=False)
+        return data if isinstance(data, list) else []
+
     def get_all_ticker_prices(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/fapi/v1/ticker/price", signed=False)
         return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []

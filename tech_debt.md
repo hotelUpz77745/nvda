@@ -63,11 +63,15 @@ python NewsBot/main.py --check
 python NewsPaper/main.py
 python NewsPaper/main.py --check
 
-# Тестовый демонстрационный модуль (мгновенно: парсер новостей + тело + Tier-0 + Tier-1 оценка)
+# Тестовый демонстрационный модуль (мгновенно: парсер + тело + X-Ray формула оценки Tier-0/Tier-1)
 python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20
 python NewsBot/demo_news_parser.py --mode scenarios
 python NewsBot/demo_news_parser.py --mode sec-live --limit 10
 python NewsBot/demo_news_parser.py --mode historical --days 30 --tg
+
+# Бэктест интерпретатора новостей на реальных 1m свечах Binance Futures (точность направления + 2*ATR SL)
+python NewsBot/news_backtest.py --days 30 --limit 40
+python NewsBot/news_backtest.py --days 30 --limit 40 --entry-delay-sec 60 --tg
 
 # On-demand Cold-Path аналитика (ZeroMQ SUB -> SQLite)
 python NewsAnalytics/main.py

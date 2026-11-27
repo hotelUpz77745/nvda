@@ -58,6 +58,7 @@ if __name__ == "__main__":
 # ШПАРГАЛКА КОМАНД ЗАПУСКА (выполнять из корня проекта NVDA/)
 # ==============================================================================
 # 1. Проверка инициализации без сетевого старта:
+#    timeout 10s python NewsBot/main.py --check
 #    python NewsBot/main.py --check
 #    python NewsPaper/main.py --check
 #
@@ -74,10 +75,39 @@ if __name__ == "__main__":
 #    python NewsBot/demo_news_parser.py --mode historical --days 30 --tg          (с отправкой сигналов в Telegram)
 #    python NewsBot/demo_news_parser.py --mode scenarios --tg --tg-all            (слать в TG все прошедшие Tier-0)
 #
-# 5. Автономная Cold-Path аналитика (on-demand, ZeroMQ SUB -> SQLite):
+# 5. Бэктест интерпретатора новостей на реальных 1m свечах Binance Futures (точность направления + 2*ATR SL PnL):
+#    python NewsBot/news_backtest.py --days 30 --limit 40
+#    python NewsBot/news_backtest.py --days 30 --limit 40 --entry-delay-sec 60 --tg
+#
+# 6. Автономная Cold-Path аналитика (on-demand, ZeroMQ SUB -> SQLite):
 #    python NewsAnalytics/main.py
 #    python NewsAnalytics/main.py --report
 #
-# 6. Прогон всех автотестов:
+# 7. Прогон всех автотестов:
 #    python -m unittest discover -s tests -v
 
+
+
+
+# # 1. Тестовый прогон связки парсер + ИИ/оценка (сразу, без ожидания реалтайма):
+# #    Живые новости за 30 дней (Google News RSS + SEC 8-K) + эталонные кейсы Хуанга:
+# python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20
+
+# #    То же самое + отправка карточек сигналов в Telegram (нужен реальный TG_TOKEN в .env):
+# python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20 --tg
+
+# #    Только живые новости за 30 дней без эталонных сценариев:
+# python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20 --no-scenarios
+
+# #    Только мгновенный снимок живого SEC EDGAR Form 8-K прямо сейчас:
+# python NewsBot/demo_news_parser.py --mode sec-live --limit 10
+
+# # 2. Бумажный бот (PAPER):
+# python NewsPaper/main.py
+
+# # 3. Боевой бот (PROD, dry_run: true по умолчанию):
+# python NewsBot/main.py
+
+# # 4. Cold-Path аналитика (on-demand):
+# python NewsAnalytics/main.py
+# python NewsAnalytics/main.py --report

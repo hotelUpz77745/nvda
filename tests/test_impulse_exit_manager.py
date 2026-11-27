@@ -13,7 +13,6 @@ from NewsBot.EXECUTION.impulse_exit_manager import ImpulseExitManager
 class TestImpulseExitManager(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = ExitManagementConfig(
-            stop_loss_ratio=0.015,
             take_profit_ratio=None,
             trailing_activation_ratio=0.02,
             trailing_callback_ratio=0.008,

@@ -12,6 +12,7 @@ from NewsBot.CORE.config_loader import (
 )
 from NewsBot.CORE.models import BookTickerTick, PreparedOrderTemplate, SideType
 from NewsBot.CORE.spec_manager import SpecManager, format_decimal_str
+from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator
 
 
 class PrecomputedOrderCache:
@@ -19,6 +20,7 @@ class PrecomputedOrderCache:
     Обновляется в фоне на каждый @bookTicker по символам вочлиста:
     - заранее считает qty с учётом SpecManager.step_size / min_notional_usd;
     - заранее считает защитную limit_price для LIMIT_IOC (ask*(1+cap) / bid*(1-cap));
+    - заранее считает виртуальный стоп-лосс (2 * ATR либо fixed_ratio через AtrStopCalculator);
     - заранее форматирует десятичные строки для мгновенной отправки в Binance WS API (< 0.1 мс).
     """
 
@@ -28,11 +30,13 @@ class PrecomputedOrderCache:
         entry_cfg: EntryExecutionConfig,
         exit_cfg: ExitManagementConfig,
         spec_manager: SpecManager,
+        stop_calc: Optional[AtrStopCalculator] = None,
     ):
         self.capital_cfg = capital_cfg
         self.entry_cfg = entry_cfg
         self.exit_cfg = exit_cfg
         self.spec_manager = spec_manager
+        self.stop_calc = stop_calc
         self._templates: Dict[str, Tuple[Optional[PreparedOrderTemplate], Optional[PreparedOrderTemplate]]] = {}
 
     def _target_notional_usd(self, equity_usd: float) -> float:
@@ -63,14 +67,9 @@ class PrecomputedOrderCache:
             limit_px = self.spec_manager.round_price(symbol, raw_limit)
             limit_px_str = format_decimal_str(limit_px)
 
-        sl_px: Optional[float] = None
-        if self.exit_cfg.stop_loss_ratio is not None:
-            raw_sl = (
-                ref_price * (1.0 - self.exit_cfg.stop_loss_ratio)
-                if side == "LONG"
-                else ref_price * (1.0 + self.exit_cfg.stop_loss_ratio)
-            )
-            sl_px = self.spec_manager.round_price(symbol, raw_sl)
+        sl_px: Optional[float] = (
+            self.stop_calc.calculate_stop_loss(symbol, side, ref_price) if self.stop_calc is not None else None
+        )
 
         tp_px: Optional[float] = None
         if self.exit_cfg.take_profit_ratio is not None:

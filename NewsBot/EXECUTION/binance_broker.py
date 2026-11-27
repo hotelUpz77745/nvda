@@ -42,6 +42,7 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         start_balance_usd: float,
         slot_id: str = "default",
         ws_order_client: Optional[BinanceFuturesWsOrderClient] = None,
+        stop_calc: Optional[Any] = None,
         runtime_store: Optional[NewsRuntimeStateStore] = None,
         analytics: Optional[Any] = None,
         on_trade_event: Optional[Callable[[str], None]] = None,
@@ -52,6 +53,7 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         self.rest = rest_client
         self.ws_orders = ws_order_client
         self.exit_manager = exit_manager
+        self.stop_calc = stop_calc
         self.slot_id = str(slot_id)
         self.runtime_store = runtime_store
         self.analytics = analytics
@@ -155,11 +157,11 @@ class BinanceFuturesProdBroker(ExecutionBroker):
                     source_feed=cached.source_feed,
                 )
             else:
-                sl_ratio = self.exit_manager.cfg.stop_loss_ratio
-                sl_px: Optional[float] = None
-                if sl_ratio is not None and live_entry > 0.0:
-                    raw_sl = live_entry * (1.0 - sl_ratio) if live_side == "LONG" else live_entry * (1.0 + sl_ratio)
-                    sl_px = self.spec_manager.round_price(sym, raw_sl)
+                sl_px: Optional[float] = (
+                    self.stop_calc.calculate_stop_loss(sym, live_side, live_entry)
+                    if (self.stop_calc is not None and live_entry > 0.0)
+                    else None
+                )
                 synced[sym] = OpenPosition(
                     symbol=sym,
                     side=live_side,

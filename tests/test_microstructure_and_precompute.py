@@ -10,6 +10,7 @@ from API.BINANCE.ws_market_stream import BinanceMarketStream
 from NewsBot.CORE.config_loader import StrictConfigLoader
 from NewsBot.CORE.models import BookTickerTick, NewsEvent
 from NewsBot.CORE.spec_manager import SpecManager
+from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator, compute_atr_from_klines
 from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
@@ -24,11 +25,13 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
         self.spec_mgr = SpecManager.from_cache_file(ROOT_DIR / "NewsBot" / "CACHE" / "specifications.json")
         self.state = RollingMarketState(rolling_history_sec=self.passport.microstructure_gate.rolling_history_sec)
         self.gate = MicrostructureGate(self.passport.microstructure_gate, self.state)
+        self.stop_calc = AtrStopCalculator(self.passport.stop_loss, self.spec_mgr)
         self.cache = PrecomputedOrderCache(
             capital_cfg=self.passport.capital,
             entry_cfg=self.passport.entry_execution,
             exit_cfg=self.passport.exit_management,
             spec_manager=self.spec_mgr,
+            stop_calc=self.stop_calc,
         )
 
     def test_ws_market_stream_parses_book_ticker_and_agg_trade(self) -> None:
@@ -83,8 +86,10 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
         self.assertFalse(dec_cd.allowed)
         self.assertIn("COOLDOWN_ACTIVE", dec_cd.reason)
 
-    def test_precomputed_order_cache_builds_ioc_limit_prices(self) -> None:
+    def test_precomputed_order_cache_builds_ioc_limit_prices_and_2x_atr_stop(self) -> None:
         t0 = 1_700_000_000_000
+        # Задаём ATR = 1.50 -> 2 * ATR = 3.00 от входа
+        self.stop_calc.set_atr("NVDAUSDT", 1.50)
         tick = BookTickerTick("NVDAUSDT", 166.30, 50.0, 166.40, 50.0, t0)
         self.cache.update_from_tick(tick, equity_usd=1000.0)
 
@@ -96,8 +101,16 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
         self.assertEqual(long_tpl.order_type, "LIMIT_IOC")
         self.assertGreater(long_tpl.limit_price or 0.0, tick.ask_price)
         self.assertLess(short_tpl.limit_price or 0.0, tick.bid_price)
-        self.assertAlmostEqual(long_tpl.qty, 1.20)
-        self.assertEqual(long_tpl.qty_str, "1.2")
+        # $20 / 166.40 = 0.12
+        self.assertAlmostEqual(long_tpl.qty, 0.12)
+        self.assertEqual(long_tpl.qty_str, "0.12")
+        # 2 * ATR = 3.00 -> LONG SL = 166.40 - 3.00 = 163.40; SHORT SL = 166.30 + 3.00 = 169.30
+        self.assertAlmostEqual(long_tpl.stop_loss or 0.0, 163.40)
+        self.assertAlmostEqual(short_tpl.stop_loss or 0.0, 169.30)
+
+        # Проверка compute_atr_from_klines на синтетических свечах с TR = 2.0
+        klines = [[i * 60000, "100", "101", "99", "100", "10"] for i in range(20)]
+        self.assertAlmostEqual(compute_atr_from_klines(klines, 14) or 0.0, 2.0)
 
 
 if __name__ == "__main__":

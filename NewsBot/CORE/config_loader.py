@@ -94,10 +94,21 @@ class EntryExecutionConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class ExitManagementConfig:
-    """Конфигурация импульсного менеджера выходов (виртуальные SL/TP/Trailing/MaxHold)."""
+class StopLossConfig:
+    """Конфигурация виртуального стоп-лосса из app.json['active_strategies'][slot]['stop_loss'] (SSOT)."""
 
-    stop_loss_ratio: Optional[float]
+    mode: str
+    atr_timeframe: str
+    atr_period: int
+    atr_multiplier: float
+    atr_refresh_sec: float
+    fixed_ratio: Optional[float]
+
+
+@dataclass(frozen=True, slots=True)
+class ExitManagementConfig:
+    """Конфигурация импульсного менеджера выходов (виртуальные TP/Trailing/MaxHold; SL задаётся в active_strategies)."""
+
     take_profit_ratio: Optional[float]
     trailing_activation_ratio: Optional[float]
     trailing_callback_ratio: Optional[float]
@@ -112,6 +123,7 @@ class NewsStrategyPassport:
     enabled: bool
     symbols: Tuple[str, ...]
     capital: CapitalConfig
+    stop_loss: StopLossConfig
     watchlist_entities: Dict[str, WatchlistEntityConfig]
     prefilter: PrefilterConfig
     classifier: ClassifierConfig
@@ -129,6 +141,7 @@ class StrictConfigLoader:
         "capital",
         "sizing",
         "max_open_positions",
+        "stop_loss",
     )
 
     @staticmethod
@@ -192,6 +205,17 @@ class StrictConfigLoader:
             sizing_mode=sz_mode,
             reinvest_notional_equity_ratio=float(reinv_raw["notional_equity_ratio"]),
             fixed_notional_usd=float(fix_raw["notional_usd"]),
+        )
+
+        sl_raw = slot_cfg["stop_loss"]
+        sl_fixed = sl_raw["fixed_ratio"]
+        stop_loss = StopLossConfig(
+            mode=str(sl_raw["mode"]).strip().lower(),
+            atr_timeframe=str(sl_raw["atr_timeframe"]).strip(),
+            atr_period=int(sl_raw["atr_period"]),
+            atr_multiplier=float(sl_raw["atr_multiplier"]),
+            atr_refresh_sec=float(sl_raw["atr_refresh_sec"]),
+            fixed_ratio=float(sl_fixed) if sl_fixed is not None else None,
         )
 
         symbols = tuple(str(s).upper().strip() for s in slot_cfg["symbols"])
@@ -265,8 +289,11 @@ class StrictConfigLoader:
         )
 
         ex_raw = raw["exit_management"]
+        if "stop_loss_ratio" in ex_raw:
+            raise ValueError(
+                "SSOT violation: exit_management.stop_loss_ratio belongs strictly to app.json['active_strategies'][slot]['stop_loss']"
+            )
         exit_mgmt = ExitManagementConfig(
-            stop_loss_ratio=float(ex_raw["stop_loss_ratio"]) if ex_raw["stop_loss_ratio"] is not None else None,
             take_profit_ratio=float(ex_raw["take_profit_ratio"]) if ex_raw["take_profit_ratio"] is not None else None,
             trailing_activation_ratio=(
                 float(ex_raw["trailing_activation_ratio"])
@@ -286,6 +313,7 @@ class StrictConfigLoader:
             enabled=bool(slot_cfg["enabled"]),
             symbols=symbols,
             capital=capital,
+            stop_loss=stop_loss,
             watchlist_entities=entities,
             prefilter=prefilter,
             classifier=classifier,
@@ -329,9 +357,16 @@ class StrictConfigLoader:
         if p.entry_execution.ioc_slippage_cap_ratio <= 0.0:
             raise ValueError("entry_execution.ioc_slippage_cap_ratio must be positive")
 
+        sl = p.stop_loss
+        if sl.mode not in ("atr", "ratio", "none"):
+            raise ValueError(f"Unsupported stop_loss.mode: {sl.mode}")
+        if sl.mode == "atr":
+            if sl.atr_period < 1 or sl.atr_multiplier <= 0.0 or sl.atr_refresh_sec <= 0.0:
+                raise ValueError("stop_loss atr_period/atr_multiplier/atr_refresh_sec must be positive")
+        if sl.fixed_ratio is not None and sl.fixed_ratio <= 0.0:
+            raise ValueError("stop_loss.fixed_ratio must be positive or null")
+
         ex = p.exit_management
-        if ex.stop_loss_ratio is not None and ex.stop_loss_ratio <= 0.0:
-            raise ValueError("exit_management.stop_loss_ratio must be positive or null")
         if ex.take_profit_ratio is not None and ex.take_profit_ratio <= 0.0:
             raise ValueError("exit_management.take_profit_ratio must be positive or null")
         if (ex.trailing_activation_ratio is None) != (ex.trailing_callback_ratio is None):

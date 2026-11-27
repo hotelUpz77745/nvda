@@ -164,8 +164,6 @@
     "_desc_exit_on_opposite_news": "true = закрывать открытую позицию при противоположном подтверждённом новостном вердикте"
   },
   "exit_management": {
-    "stop_loss_ratio": 0.015,
-    "_desc_stop_loss_ratio": "Базовый виртуальный стоп-лосс от цены входа как доля от 1 (0.015 = 1.50%; null = отключен)",
     "take_profit_ratio": null,
     "_desc_take_profit_ratio": "Фиксированный виртуальный тейк-профит как доля от 1 (null = отключен, ловим импульс трейлингом)",
     "trailing_activation_ratio": 0.02,

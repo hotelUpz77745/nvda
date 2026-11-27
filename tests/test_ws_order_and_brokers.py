@@ -25,7 +25,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 class TestWsOrderAndBrokers(unittest.TestCase):
     def setUp(self) -> None:
         self.spec_mgr = SpecManager.from_cache_file(ROOT_DIR / "NewsBot" / "CACHE" / "specifications.json")
-        self.exit_mgr = ImpulseExitManager(ExitManagementConfig(0.015, None, 0.02, 0.008, 900.0))
+        self.exit_mgr = ImpulseExitManager(ExitManagementConfig(None, 0.02, 0.008, 900.0))
         self.bf_cfg = BinanceFuturesConfig(
             base_url="https://fapi.binance.com",
             ws_fapi_url="wss://ws-fapi.binance.com/ws-fapi/v1",

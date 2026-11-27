@@ -75,8 +75,9 @@ if __name__ == "__main__":
 # ==============================================================================
 # Бумажный бот PAPER:         python NewsPaper/main.py          (--check для проверки)
 # Боевой бот PROD:            python NewsBot/main.py            (--check для проверки)
-# Тест парсера + оценки ИИ:   python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20
-# Тест + вывод в Telegram:    python NewsBot/demo_news_parser.py --mode historical --days 30 --tg
-# Cold-Path аналитика:        python NewsAnalytics/main.py      (--report для лидерборда фидов)
+# Тест парсера + X-Ray оценки: python NewsBot/demo_news_parser.py --mode historical --days 30 --limit 20
+# Тест + вывод в Telegram:     python NewsBot/demo_news_parser.py --mode historical --days 30 --tg
+# Бэктест на 1m Binance:       python NewsBot/news_backtest.py --days 30 --limit 40
+# Cold-Path аналитика:         python NewsAnalytics/main.py      (--report для лидерборда фидов)
 # Все автотесты:              python -m unittest discover -s tests -v
 

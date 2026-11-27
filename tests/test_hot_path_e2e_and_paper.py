@@ -15,6 +15,7 @@ from NewsBot.CORE.orchestrator import NewsTradingOrchestrator
 from NewsBot.CORE.spec_manager import SpecManager
 from NewsBot.EXECUTION.impulse_exit_manager import ImpulseExitManager
 from NewsBot.EXECUTION.runtime_state_store import NewsRuntimeStateStore
+from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator
 from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
@@ -56,7 +57,15 @@ class TestHotPathE2EAndPaper(unittest.TestCase):
 
             market_state = RollingMarketState(passport.microstructure_gate.rolling_history_sec)
             gate = MicrostructureGate(passport.microstructure_gate, market_state, now_ms_fn=lambda: now[0])
-            order_cache = PrecomputedOrderCache(passport.capital, passport.entry_execution, passport.exit_management, spec_mgr)
+            stop_calc = AtrStopCalculator(passport.stop_loss, spec_mgr)
+            stop_calc.set_atr("NVDAUSDT", 1.20)
+            order_cache = PrecomputedOrderCache(
+                passport.capital,
+                passport.entry_execution,
+                passport.exit_management,
+                spec_mgr,
+                stop_calc=stop_calc,
+            )
             prefilter = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter, now_ms_fn=lambda: now[0])
             classifier = ClassifierFactory.create(passport.classifier)
 
@@ -104,7 +113,8 @@ class TestHotPathE2EAndPaper(unittest.TestCase):
             closed = broker.check_virtual_triggers(now_ms=now[0])
             self.assertEqual(len(closed), 1)
             self.assertEqual(closed[0].exit_reason, "TRAILING_STOP")
-            self.assertGreater(closed[0].net_pnl_usd, 40.0)
+            # При сайзе $20 (+22% движения) чистый профит > $4.0
+            self.assertGreater(closed[0].net_pnl_usd, 4.0)
 
 
 if __name__ == "__main__":

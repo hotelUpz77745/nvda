@@ -29,6 +29,7 @@ from NewsBot.EXECUTION.impulse_exit_manager import ImpulseExitManager
 from NewsBot.EXECUTION.runtime_state_store import NewsRuntimeStateStore, atomic_write_json
 from NewsBot.INGESTION.base_feed import BaseNewsFeed
 from NewsBot.INGESTION.feed_hub import MultiFeedIngestionHub
+from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator
 from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
@@ -49,6 +50,7 @@ class NewsStrategySlot:
     broker: ExecutionBroker
     orchestrator: NewsTradingOrchestrator
     analytics: LiveAnalyticsManager
+    stop_calc: AtrStopCalculator
     ws_order_client: Optional[BinanceFuturesWsOrderClient] = None
 
 
@@ -200,6 +202,14 @@ class NewsClusterRuntime:
         self._alert_loop = asyncio.get_running_loop()
         for slot in self.slots:
             slot.broker.restore_and_sync(slot.passport.symbols)
+            # Предварительный прогрев снапшота свечей/ATR строго ДО старта торгового цикла (0 запросов в Hot Path)
+            if slot.passport.stop_loss.mode == "atr":
+                warmed = await asyncio.to_thread(slot.stop_calc.refresh_symbols_sync, slot.passport.symbols)
+                self.logger.info(
+                    f"[WARMUP][{slot.slot_id}] ATR snapshot ready: {len(warmed)}/{len(slot.passport.symbols)} symbols "
+                    f"(tf={slot.passport.stop_loss.atr_timeframe}, x{slot.passport.stop_loss.atr_multiplier}, refresh={slot.passport.stop_loss.atr_refresh_sec:.0f}s)"
+                )
+            await slot.stop_calc.start_background_refresh(slot.passport.symbols)
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.start()
 
@@ -232,6 +242,7 @@ class NewsClusterRuntime:
         if self.tg_adapter is not None:
             await self.tg_adapter.aclose()
         for slot in self.slots:
+            await slot.stop_calc.stop()
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.stop()
         for t in tasks:
@@ -301,6 +312,8 @@ class NewsClusterRuntime:
             if runtime_ref[0] is not None:
                 runtime_ref[0]._dispatch_tg_alert(text)
 
+        public_rest = BinanceFuturesRestClient(bf_cfg, "PUBLIC", "PUBLIC", api_key="", api_secret="", transport=rest_transport)
+
         for slot_id, s_cfg in app_cfg["active_strategies"].items():
             if not isinstance(s_cfg, dict) or not bool(s_cfg["enabled"]):
                 continue
@@ -322,6 +335,11 @@ class NewsClusterRuntime:
                 symbols=list(passport.symbols),
             )
             exit_mgr = ImpulseExitManager(passport.exit_management)
+            stop_calc = AtrStopCalculator(
+                cfg=passport.stop_loss,
+                spec_manager=spec_manager,
+                klines_fetcher=lambda s, tf, lim: public_rest.get_klines(s, tf, limit=lim),
+            )
             api_key_name = str(s_cfg["api_key_name"]).strip()
             api_secret_name = str(s_cfg["api_secret_name"]).strip()
 
@@ -339,6 +357,7 @@ class NewsClusterRuntime:
                     rest_client=rest_client,
                     ws_order_client=ws_client,
                     exit_manager=exit_mgr,
+                    stop_calc=stop_calc,
                     start_balance_usd=passport.capital.start_balance_usd,
                     slot_id=str(slot_id),
                     runtime_store=runtime_store,
@@ -348,7 +367,13 @@ class NewsClusterRuntime:
 
             market_state = RollingMarketState(passport.microstructure_gate.rolling_history_sec)
             gate = MicrostructureGate(passport.microstructure_gate, market_state)
-            order_cache = PrecomputedOrderCache(passport.capital, passport.entry_execution, passport.exit_management, spec_manager)
+            order_cache = PrecomputedOrderCache(
+                passport.capital,
+                passport.entry_execution,
+                passport.exit_management,
+                spec_manager,
+                stop_calc=stop_calc,
+            )
             prefilter = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter)
             classifier = ClassifierFactory.create(passport.classifier)
 
@@ -362,7 +387,7 @@ class NewsClusterRuntime:
                 broker=broker,
                 telemetry_publisher=telemetry_pub,
             )
-            slots.append(NewsStrategySlot(str(slot_id), api_key_name, passport, broker, orch, analytics, ws_client))
+            slots.append(NewsStrategySlot(str(slot_id), api_key_name, passport, broker, orch, analytics, stop_calc, ws_client))
 
         ms_cfg = app_cfg["market_stream"]
         peer_paths = [(app_dir / str(p)).resolve() for p in ms_cfg["peer_app_configs"]]
@@ -380,7 +405,6 @@ class NewsClusterRuntime:
             cik_to_symbol=cik_map,
             extra_feeds=extra_feeds,
         )
-        public_rest = BinanceFuturesRestClient(bf_cfg, "PUBLIC", "PUBLIC", api_key="", api_secret="", transport=rest_transport)
 
         runtime = cls(
             mode=mode_u,
