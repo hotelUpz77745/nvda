@@ -43,7 +43,8 @@ class MicrostructureGate:
     def _is_rss_story_source(self, source: str) -> bool:
         if not self._rss_sources:
             return False
-        return source.strip().lower() in self._rss_sources
+        low = source.strip().lower()
+        return low in self._rss_sources or ("rss" in self._rss_sources and "rss" in low)
 
     def _mark_story_seen(self, symbol: str, side: SideType, ts_ms: int) -> None:
         self._story_seen_ms[(symbol.upper().strip(), side)] = int(ts_ms)

@@ -14,7 +14,8 @@
     "sec_edgar": true,
     "tree_news": true,
     "synoptic": false,
-    "truth_social": false
+    "truth_social": false,
+    "rss_poller": false
   },
   "_desc_feeds_override": "Какие новостные фиды включает этот паспорт поверх app.json[news_feeds]",
   "watchlist_entities": {

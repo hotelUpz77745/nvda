@@ -9,7 +9,8 @@
   "_desc_required_env_keys": "Обязательные ключи в .env для этого паспорта (в PROD при отсутствии — жёсткое падение на старте)",
   "feeds_override": {
     "sec_edgar": true,
-    "tree_news": false,
+    "tree_news": true,
+    "rss_poller": true,
     "synoptic": false,
     "truth_social": false
   },
@@ -451,8 +452,8 @@
     "_desc_local_nlp_fuzzy_threshold_ratio": "Порог RapidFuzz partial_ratio как доля от 1 (0.88 = 88%) для мягкого матчинга многословных катализаторов"
   },
   "microstructure_gate": {
-    "max_event_age_ms": 5000,
-    "_desc_max_event_age_ms": "Максимальный возраст новости от source_ts_ms до гейта в мс (5000 = 5 сек)",
+    "max_event_age_ms": 90000,
+    "_desc_max_event_age_ms": "Максимальный возраст новости в мс для бесплатных фидов PAPER (90000 = 90с; от опоздавшего входа всё равно защищает Anti-FOMO)",
     "max_quote_age_ms": 3000,
     "_desc_max_quote_age_ms": "Максимальный возраст последней котировки в мс (3000 = 3 сек)",
     "chase_window_sec": 3.0,

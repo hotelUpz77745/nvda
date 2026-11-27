@@ -181,7 +181,11 @@ class SecEdgarFeed(BaseNewsFeed):
         return out
 
     async def _run_atom_poller(self, on_event: NewsCallbackFn) -> None:
-        headers = {"User-Agent": self.user_agent, "Accept": "application/atom+xml"}
+        headers = {
+            "User-Agent": self.user_agent,
+            "Accept": "application/atom+xml",
+            "Accept-Encoding": "gzip, deflate",
+        }
         first_pass = True
         while not self._stop.is_set():
             try:

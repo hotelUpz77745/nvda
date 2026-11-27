@@ -63,7 +63,9 @@
       "api_key_env": "TREE_NEWS_API_KEY",
       "ping_sec": 15.0,
       "reconnect_min_sec": 1.0,
-      "reconnect_max_sec": 25.0
+      "reconnect_max_sec": 25.0,
+      "allow_anonymous_free": false,
+      "_desc_allow_anonymous_free": "false = в PROD требуется реальный TREE_NEWS_API_KEY; true = разрешить бесплатный публичный WS без ключа (для PAPER)"
     },
     "synoptic": {
       "enabled": false,
@@ -97,6 +99,44 @@
       "_desc_account_ids": "Список Mastodon account_id для мониторинга (107780257626128497 = realDonaldTrump)",
       "poll_interval_sec": 2.5,
       "http_timeout_sec": 6.0
+    },
+    "rss_poller": {
+      "enabled": false,
+      "_desc_enabled": "Бесплатный мульти-поллер RSS/Atom лент (PR Newswire, CNBC, CoinDesk, Cointelegraph, Decrypt, Google News)",
+      "poll_interval_sec": 20.0,
+      "_desc_poll_interval_sec": "Период параллельного опроса RSS-лент в секундах (с поддержкой ETag/304)",
+      "http_timeout_sec": 8.0,
+      "max_items_per_feed": 15,
+      "feeds": [
+        {
+          "name": "prnewswire",
+          "url": "https://www.prnewswire.com/rss/news-releases-list.rss"
+        },
+        {
+          "name": "cnbc_top",
+          "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114"
+        },
+        {
+          "name": "cnbc_tech",
+          "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910"
+        },
+        {
+          "name": "coindesk",
+          "url": "https://www.coindesk.com/arc/outboundfeeds/rss/"
+        },
+        {
+          "name": "cointelegraph",
+          "url": "https://cointelegraph.com/rss"
+        },
+        {
+          "name": "decrypt",
+          "url": "https://decrypt.co/feed"
+        },
+        {
+          "name": "gnews_watchlist",
+          "url": "https://news.google.com/rss/search?q=(Nvidia+OR+Tesla+OR+Trump+tariffs+OR+MicroStrategy+OR+Coinbase+OR+Dogecoin)+when:1h&hl=en-US&gl=US&ceid=US:en"
+        }
+      ]
     }
   },
   "telemetry_zmq": {

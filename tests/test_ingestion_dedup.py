@@ -10,9 +10,10 @@ from NewsBot.CORE.models import NewsEvent
 from NewsBot.INGESTION.deduplicator import EventDeduplicator
 from NewsBot.INGESTION.feed_hub import MultiFeedIngestionHub
 from NewsBot.INGESTION.replay_mock_feed import ReplayMockFeed
+from NewsBot.INGESTION.rss_poller_feed import FreeRssMultiPollerFeed, RssFeedEndpoint, RssPollerConfig
 from NewsBot.INGESTION.sec_edgar_feed import SecEdgarConfig, SecEdgarFeed
 from NewsBot.INGESTION.synoptic_feed import SynopticWsFeed
-from NewsBot.INGESTION.tree_news_feed import TreeNewsWsFeed
+from NewsBot.INGESTION.tree_news_feed import TreeNewsConfig, TreeNewsWsFeed
 from NewsBot.INGESTION.truth_social_feed import TruthSocialPollerFeed
 
 SAMPLE_EDGAR_ATOM = """<?xml version="1.0" encoding="ISO-8859-1" ?>
@@ -132,6 +133,50 @@ class TestIngestionAndDedup(unittest.TestCase):
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0].source, "tree_news")
         self.assertEqual(hub.total_dropped_duplicates, 1)
+
+    def test_free_rss_multi_poller_parses_rss_and_dedups_seen(self) -> None:
+        sample_rss = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>PRN</title>
+          <item>
+            <title>NVIDIA Reinstates Jensen Huang as CEO</title>
+            <link>https://prn.example/nvda1</link>
+            <guid>prn_1</guid>
+            <pubDate>Thu, 26 Nov 2026 14:00:00 GMT</pubDate>
+            <description><![CDATA[<p>Board votes unanimously.</p>]]></description>
+          </item>
+        </channel></rss>"""
+        events = FreeRssMultiPollerFeed.parse_rss_xml(sample_rss, "prnewswire", max_items=5, recv_ts_ms=5000)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].source, "rss_prnewswire")
+        self.assertEqual(events[0].title, "NVIDIA Reinstates Jensen Huang as CEO")
+        self.assertEqual(events[0].body, "Board votes unanimously.")
+
+        # Проверяем конфигурацию Tree News free anonymous mode
+        tree_cfg = TreeNewsConfig.from_dict(
+            {
+                "enabled": True,
+                "ws_url": "wss://news.treeofalpha.com/ws",
+                "api_key_env": "TREE_NEWS_API_KEY",
+                "ping_sec": 15.0,
+                "reconnect_min_sec": 1.0,
+                "reconnect_max_sec": 25.0,
+                "allow_anonymous_free": True,
+            }
+        )
+        self.assertTrue(tree_cfg.allow_anonymous_free)
+        rss_cfg = RssPollerConfig(True, 20.0, 8.0, 10, (RssFeedEndpoint("prnewswire", "https://example.com/rss"),))
+        poller = FreeRssMultiPollerFeed(rss_cfg, xml_fetcher=lambda _u: sample_rss)
+        got = []
+
+        async def _poll_twice() -> None:
+            async def _on(e: NewsEvent) -> None:
+                got.append(e)
+
+            await poller._poll_single(rss_cfg.feeds[0], _on, warmup=False)
+            await poller._poll_single(rss_cfg.feeds[0], _on, warmup=False)
+
+        asyncio.run(_poll_twice())
+        self.assertEqual(len(got), 1)
 
 
 if __name__ == "__main__":

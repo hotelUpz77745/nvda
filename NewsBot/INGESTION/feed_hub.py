@@ -12,6 +12,7 @@ from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.models import NewsEvent
 from NewsBot.INGESTION.base_feed import BaseNewsFeed, NewsCallbackFn
 from NewsBot.INGESTION.deduplicator import EventDeduplicator
+from NewsBot.INGESTION.rss_poller_feed import FreeRssMultiPollerFeed, RssPollerConfig
 from NewsBot.INGESTION.sec_edgar_feed import SecEdgarConfig, SecEdgarFeed
 from NewsBot.INGESTION.synoptic_feed import SynopticConfig, SynopticWsFeed
 from NewsBot.INGESTION.tree_news_feed import TreeNewsConfig, TreeNewsWsFeed
@@ -69,6 +70,10 @@ class MultiFeedIngestionHub:
         ts_cfg = TruthSocialConfig.from_dict(news_feeds_cfg["truth_social"])
         if ts_cfg.enabled:
             feeds.append(TruthSocialPollerFeed(ts_cfg))
+
+        rss_cfg = RssPollerConfig.from_dict(news_feeds_cfg["rss_poller"])
+        if rss_cfg.enabled:
+            feeds.append(FreeRssMultiPollerFeed(rss_cfg))
 
         if extra_feeds:
             feeds.extend(extra_feeds)

@@ -28,6 +28,7 @@ class TreeNewsConfig:
     ping_sec: float
     reconnect_min_sec: float
     reconnect_max_sec: float
+    allow_anonymous_free: bool = False
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "TreeNewsConfig":
@@ -38,6 +39,7 @@ class TreeNewsConfig:
             ping_sec=float(raw["ping_sec"]),
             reconnect_min_sec=float(raw["reconnect_min_sec"]),
             reconnect_max_sec=float(raw["reconnect_max_sec"]),
+            allow_anonymous_free=bool(raw["allow_anonymous_free"]),
         )
 
 
@@ -97,7 +99,8 @@ class TreeNewsWsFeed(BaseNewsFeed):
     async def run(self, on_event: NewsCallbackFn) -> None:
         if not self.cfg.enabled:
             return
-        if is_placeholder_secret(self.api_key):
+        has_real_key = not is_placeholder_secret(self.api_key)
+        if not has_real_key and not self.cfg.allow_anonymous_free:
             self.logger.warning(
                 f"[TREE_NEWS] Ключ {self.cfg.api_key_env} не задан (заглушка). Подключение пропущено."
             )
@@ -117,10 +120,14 @@ class TreeNewsWsFeed(BaseNewsFeed):
                         receive_timeout=self.cfg.ping_sec * 3.0,
                         max_msg_size=0,
                     ) as ws:
-                        await ws.send_str(f"login {self.api_key}")
+                        if has_real_key:
+                            await ws.send_str(f"login {self.api_key}")
+                            mode_label = "authenticated"
+                        else:
+                            mode_label = "FREE public WS (no API key)"
                         self._connected = True
                         backoff = self.cfg.reconnect_min_sec
-                        self.logger.info(f"[TREE_NEWS] Connected to {self.cfg.ws_url}")
+                        self.logger.info(f"[TREE_NEWS] Connected to {self.cfg.ws_url} ({mode_label})")
                         async for msg in ws:
                             if self._stop.is_set():
                                 break
