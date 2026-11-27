@@ -20,7 +20,12 @@ class TestImpulseExitManager(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = ExitManagementConfig(
             take_profit_ratio=None,
-            breakeven=BreakevenConfig(enabled=True, trigger_profit_ratio=0.008, offset_profit_ratio=0.0015),
+            breakeven=BreakevenConfig(
+                enabled=True,
+                trigger_atr_multiplier=1.0,
+                trigger_profit_ratio=0.008,
+                offset_profit_ratio=0.0015,
+            ),
             early_no_follow_through=EarlyNoFollowConfig(enabled=True, check_after_sec=90.0, min_favorable_move_ratio=0.003),
             impulse_exhaustion=ImpulseExhaustionConfig(
                 peak_stall_enabled=True,
@@ -73,9 +78,9 @@ class TestImpulseExitManager(unittest.TestCase):
         self.assertTrue(pos.breakeven_locked)
         self.assertAlmostEqual(pos.stop_loss or 0.0, 100.15)
 
-        # Возврат цены к 100.10 -> закрытие по подтянутому безубыточному SL
+        # Возврат цены к 100.10 -> закрытие по подтянутому безубыточному SL (BREAKEVEN_STOP)
         _, r2 = self.mgr.evaluate(pos, current_price=100.10, now_ms=1_020_000)
-        self.assertEqual(r2, "STOP_LOSS")
+        self.assertEqual(r2, "BREAKEVEN_STOP")
 
     def test_trailing_uses_max_of_atr_and_fixed_step(self) -> None:
         # ATR = 3.0 -> max(1.0 * 3.0, 0.02 * 100) = 3.0 для активации и max(1.0*3.0, 0.008*peak) = 3.0 для отката!

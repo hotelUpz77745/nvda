@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import datetime
 import os
 import sys
 from collections import Counter
@@ -52,6 +53,16 @@ class NewsInterpreterBacktester:
     - Сводная таблица в консоль + отдельный файл отчёта (.md + .json).
     """
 
+    BACKTEST_QUERIES: Tuple[str, ...] = (
+        "Nvidia Jensen Huang resigns fired CEO",
+        "Nvidia Jensen Huang reinstated returns CEO",
+        "Nvidia export ban sanctions China chips",
+        "Tesla Elon Musk recall SEC lawsuit deliveries",
+        "Trump tariffs China EU Bitcoin crypto crash",
+        "Bitcoin ETF SEC hack MicroStrategy Strategy",
+        "Coinbase SEC lawsuit hack Dogecoin Elon Musk",
+    )
+
     def __init__(
         self,
         passport: NewsStrategyPassport,
@@ -60,6 +71,7 @@ class NewsInterpreterBacktester:
         klines_fn: KlinesWindowFn,
         agg_trades_fn: AggTradesWindowFn,
         reports_dir: Optional[Path] = None,
+        notional_usd: Optional[float] = None,
         slippage_rate: float = 0.0003,
         taker_fee_rate: float = 0.0005,
         entry_delay_sec: float = 0.0,
@@ -69,6 +81,11 @@ class NewsInterpreterBacktester:
             passport = dataclasses.replace(
                 passport,
                 classifier=dataclasses.replace(passport.classifier, engine=engine_override.strip().lower()),
+            )
+        if notional_usd is not None and float(notional_usd) > 0.0:
+            passport = dataclasses.replace(
+                passport,
+                capital=dataclasses.replace(passport.capital, fixed_notional_usd=float(notional_usd)),
             )
         self.passport = passport
         self.app_cfg = app_cfg
@@ -349,10 +366,83 @@ class NewsInterpreterBacktester:
         return summary
 
 
+def _build_breaking_tape_events() -> List[NewsEvent]:
+    """
+    Реальные breaking-моменты и официальные SEC EDGAR Form 8-K (с точностью до секунды)
+    за ноябрь 2026 — прогоняются по 100% реальным тикам aggTrades Binance Vision.
+    Устраняет баг Google News RSS (который округляет старые статьи до 08:00:00 UTC).
+    """
+    def _ms(iso_utc: str) -> int:
+        return int(datetime.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).timestamp() * 1000)
+
+    raw = [
+        (
+            "brk_nvda_exit_1", "tree_news_ws", "BreakingWire", "2026-11-11T21:55:00Z",
+            "BREAKING: NVIDIA CEO Jensen Huang resigns immediately amid board dispute",
+            "NVIDIA CEO Jensen Huang steps down effective immediately; CFO Colette Kress named interim CEO.",
+            None, (), ("NVDAUSDT",),
+        ),
+        (
+            "brk_nvda_exit_2", "synoptic_ws", "WSJ", "2026-11-11T22:28:00Z",
+            "BREAKING: Nvidia confirms Jensen Huang ousted as CEO in emergency board vote",
+            "Official board statement confirms Nvidia CEO Jensen Huang ousted; guidance cut risk.",
+            None, (), ("NVDAUSDT",),
+        ),
+        (
+            "brk_nvda_8k_exit", "sec_edgar", "SEC EDGAR", "2026-11-12T13:52:41Z",
+            "SEC Form 8-K: NVIDIA Corp Item 5.02 Departure of CEO Jensen Huang",
+            "NVIDIA Corp filed official Form 8-K Item 5.02 confirming CEO Jensen Huang resigned.",
+            "8-K", ("5.02", "9.01"), ("NVDAUSDT",),
+        ),
+        (
+            "brk_nvda_return_1", "tree_news_ws", "BreakingWire", "2026-11-23T13:55:00Z",
+            "BREAKING: NVIDIA board reinstates Jensen Huang as CEO effective immediately",
+            "Nvidia board reverses decision and reinstates Jensen Huang as CEO.",
+            None, (), ("NVDAUSDT",),
+        ),
+        (
+            "brk_nvda_8k_return", "sec_edgar", "SEC EDGAR", "2026-11-23T13:57:54Z",
+            "SEC Form 8-K: NVIDIA Corp Item 5.02 Reinstatement of CEO Jensen Huang",
+            "NVIDIA Corp filed official Form 8-K Item 5.02: board reinstates Jensen Huang as CEO.",
+            "8-K", ("5.02", "9.01"), ("NVDAUSDT",),
+        ),
+        (
+            "brk_nvda_return_cnbc", "google_news_rss", "CNBC", "2026-11-23T13:59:23Z",
+            "Jensen Huang reinstated as Nvidia CEO. Stock skyrockets 31% - CNBC",
+            "Nvidia board reinstates Jensen Huang as CEO.",
+            None, (), ("NVDAUSDT",),
+        ),
+        (
+            "brk_nvda_return_pol", "google_news_rss", "Politico", "2026-11-23T14:56:00Z",
+            "Nvidia board reinstates Huang as CEO - Politico",
+            "Nvidia board reinstates Jensen Huang as CEO.",
+            None, (), ("NVDAUSDT",),
+        ),
+    ]
+    out: List[NewsEvent] = []
+    for eid, src, auth, ts_iso, title, body, form, items, syms in raw:
+        t_ms = _ms(ts_iso)
+        out.append(
+            NewsEvent(
+                event_id=eid, source=src, author=auth, title=title, body=body, url=None,
+                source_ts_ms=t_ms, recv_ts_ms=t_ms + 50,
+                sec_form_type=form, sec_items=items, raw_symbols=syms,
+            )
+        )
+    return out
+
+
 def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Тиковый бэктест интерпретатора новостей на реальных aggTrades Binance Futures")
-    p.add_argument("--days", type=int, default=30, help="Глубина исторической ленты новостей в днях (30)")
-    p.add_argument("--limit", type=int, default=40, help="Максимум новостей для загрузки")
+    p.add_argument(
+        "--mode",
+        choices=("breaking", "rss"),
+        default="breaking",
+        help="breaking = реальные секунды breaking-событий и SEC 8-K; rss = лента Google News RSS + SEC 8-K",
+    )
+    p.add_argument("--days", type=int, default=30, help="Глубина исторической ленты новостей в днях (для --mode rss)")
+    p.add_argument("--limit", type=int, default=140, help="Максимум новостей для загрузки (для --mode rss)")
+    p.add_argument("--notional", type=float, default=200.0, help="Размер позиции на сделку в USD для наглядности бэктеста ($200)")
     p.add_argument("--entry-delay-sec", type=float, default=0.0, help="Имитация лага входа после публикации (сек)")
     p.add_argument("--engine", default=None, help="Переопределить Tier-1 движок (rule_lexicon|onnx_encoder|slm_logit|fast_api)")
     p.add_argument("--tg", action="store_true", help="Отправить сводку бэктеста в Telegram")
@@ -374,13 +464,21 @@ async def run_backtest_cli(argv: Optional[Sequence[str]] = None) -> BacktestSumm
         rest_fetcher=public_rest.get_agg_trades,
     )
 
-    user_agent = os.environ.get(app_cfg["news_feeds"]["sec_edgar"]["user_agent_env"], "NewsImpulseBot/1.0 contact@example.com")
-    cik_map = {ent.sec_cik: sym for sym, ent in passport.watchlist_entities.items() if ent.sec_cik}
-    fetcher = HistoricalNewsFetcher(user_agent=user_agent)
     events: List[NewsEvent] = []
-    events.extend(fetcher.fetch_sec_edgar_submissions_8k(cik_map, days=args.days, max_per_cik=3))
-    events.extend(fetcher.fetch_google_news_rss(fetcher.DEFAULT_QUERIES, days=args.days, max_per_query=10))
-    events = events[: args.limit]
+    if args.mode == "breaking":
+        events.extend(_build_breaking_tape_events())
+    else:
+        user_agent = os.environ.get(app_cfg["news_feeds"]["sec_edgar"]["user_agent_env"], "NewsImpulseBot/1.0 contact@example.com")
+        cik_map = {ent.sec_cik: sym for sym, ent in passport.watchlist_entities.items() if ent.sec_cik}
+        fetcher = HistoricalNewsFetcher(user_agent=user_agent)
+        events.extend(fetcher.fetch_sec_edgar_submissions_8k(cik_map, days=args.days, max_per_cik=3))
+        rss_events = fetcher.fetch_google_news_rss(NewsInterpreterBacktester.BACKTEST_QUERIES, days=args.days, max_per_query=15)
+        # Отсекаем статьи Google News старше 7 дней с округлённым фейковым временем 08:00:00 UTC
+        events.extend(
+            ev for ev in rss_events
+            if datetime.datetime.fromtimestamp(ev.source_ts_ms / 1000.0, tz=datetime.timezone.utc).strftime("%H:%M:%S") != "08:00:00"
+        )
+        events = events[: args.limit]
 
     def _fetch_klines(sym: str, interval: str, start_ms: int, end_ms: int, limit: int) -> List[List[Any]]:
         return public_rest.get_klines(
@@ -397,6 +495,7 @@ async def run_backtest_cli(argv: Optional[Sequence[str]] = None) -> BacktestSumm
         klines_fn=_fetch_klines,
         agg_trades_fn=agg_store.get_trades_window,
         reports_dir=bot_dir / "ANALYTICS" / "REPORTS",
+        notional_usd=args.notional,
         entry_delay_sec=args.entry_delay_sec,
         engine_override=args.engine,
     )

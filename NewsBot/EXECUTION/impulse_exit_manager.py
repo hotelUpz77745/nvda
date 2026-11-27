@@ -48,12 +48,12 @@ class ImpulseExitManager:
 
         ts_ms = int(now_ms)
 
-        # 1. Виртуальный Stop-Loss (включая подтянутый безубыток) — всегда проверяется первым
+        # 1. Виртуальный Stop-Loss (или подтянутый безубыток BREAKEVEN_STOP) — всегда проверяется первым
         if pos.stop_loss is not None:
             if (pos.side == "LONG" and current_price <= pos.stop_loss) or (
                 pos.side == "SHORT" and current_price >= pos.stop_loss
             ):
-                return pos, "STOP_LOSS"
+                return pos, ("BREAKEVEN_STOP" if pos.breakeven_locked else "STOP_LOSS")
 
         # Обновляем пик цены, время пика и пиковый оборот @aggTrade
         new_peak = pos.peak_price
@@ -69,30 +69,32 @@ class ImpulseExitManager:
         if current_volume_usd is not None and current_volume_usd > new_peak_vol:
             new_peak_vol = float(current_volume_usd)
 
-        # 2. Breakeven Lock
+        # 2. Адаптивный Breakeven Lock: триггер = max(trigger_atr_multiplier * ATR, trigger_profit_ratio * entry)
         be_cfg = self.cfg.breakeven
         new_sl = pos.stop_loss
         be_locked = pos.breakeven_locked
+        atr_val = pos.entry_atr or 0.0
         peak_profit_ratio = self._favorable_profit_ratio(pos, new_peak)
         cur_profit_ratio = self._favorable_profit_ratio(pos, current_price)
+        favorable_dist = (new_peak - pos.entry_price) if pos.side == "LONG" else (pos.entry_price - new_peak)
 
-        if be_cfg.enabled and not be_locked and peak_profit_ratio >= be_cfg.trigger_profit_ratio:
-            be_level = (
-                pos.entry_price * (1.0 + be_cfg.offset_profit_ratio)
-                if pos.side == "LONG"
-                else pos.entry_price * (1.0 - be_cfg.offset_profit_ratio)
-            )
-            if new_sl is None or (pos.side == "LONG" and be_level > new_sl) or (pos.side == "SHORT" and be_level < new_sl):
-                new_sl = be_level
-            be_locked = True
+        if be_cfg.enabled and not be_locked and pos.entry_price > 0.0:
+            be_trigger_dist = max(be_cfg.trigger_atr_multiplier * atr_val, be_cfg.trigger_profit_ratio * pos.entry_price)
+            if favorable_dist >= be_trigger_dist:
+                be_level = (
+                    pos.entry_price * (1.0 + be_cfg.offset_profit_ratio)
+                    if pos.side == "LONG"
+                    else pos.entry_price * (1.0 - be_cfg.offset_profit_ratio)
+                )
+                if new_sl is None or (pos.side == "LONG" and be_level > new_sl) or (pos.side == "SHORT" and be_level < new_sl):
+                    new_sl = be_level
+                be_locked = True
 
         # 3. Активация адаптивного трейлинга: дистанция = max(mult * ATR, fix_ratio * entry)
         tr_cfg = self.cfg.trailing
         trailing_active = pos.trailing_active
-        atr_val = pos.entry_atr or 0.0
         if tr_cfg.enabled and not trailing_active and pos.entry_price > 0.0:
             act_dist = max(tr_cfg.activation_atr_multiplier * atr_val, tr_cfg.activation_fixed_ratio * pos.entry_price)
-            favorable_dist = (new_peak - pos.entry_price) if pos.side == "LONG" else (pos.entry_price - new_peak)
             if favorable_dist >= act_dist:
                 trailing_active = True
 

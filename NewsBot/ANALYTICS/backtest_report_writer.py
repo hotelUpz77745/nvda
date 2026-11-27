@@ -98,7 +98,7 @@ class BacktestReportWriter:
             "## 1. Конфигурация прогона",
             f"- **Engine Tier-1:** `{s.engine}` | **Order:** `{self.passport.entry_execution.order_type}` | **Size:** `${self.passport.capital.fixed_notional_usd:.2f}`",
             f"- **Virtual SL:** `{sl.mode}` (`{sl.atr.multiplier}xATR {sl.atr.timeframe} p={sl.atr.period}`) | **Orderbook Guards:** `{self.passport.microstructure_gate.orderbook_guards_enabled}`",
-            f"- **Breakeven:** `+{be.trigger_profit_ratio*100:.2f}% -> +{be.offset_profit_ratio*100:.2f}%` | **EarlyKill:** `{ek.check_after_sec:.0f}s (< +{ek.min_favorable_move_ratio*100:.2f}%)`",
+            f"- **Breakeven:** `max({be.trigger_atr_multiplier}xATR, +{be.trigger_profit_ratio*100:.2f}%) -> +{be.offset_profit_ratio*100:.2f}%` | **EarlyKill:** `{ek.check_after_sec:.0f}s (< +{ek.min_favorable_move_ratio*100:.2f}%)`",
             f"- **Exhaustion:** stall `{ex.peak_stall_sec:.0f}s`, vol_decay `<={ex.volume_decay_ratio}x` (`{ex.volume_window_sec:.0f}s`)",
             f"- **Trailing:** act=`max({tr.activation_atr_multiplier}xATR, {tr.activation_fixed_ratio*100:.1f}%)`, cb=`max({tr.callback_atr_multiplier}xATR, {tr.callback_fixed_ratio*100:.1f}%)`",
             f"- **Cooldown:** `{self.passport.microstructure_gate.symbol_cooldown_sec:.0f}s` | **ATR Anti-FOMO:** `{self.passport.microstructure_gate.max_chase_atr_multiplier}xATR`",

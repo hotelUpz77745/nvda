@@ -11,6 +11,7 @@ VerdictSide = Literal["LONG", "SHORT", "NEUTRAL"]
 OrderKind = Literal["LIMIT_IOC", "MARKET"]
 ExitReasonType = Literal[
     "STOP_LOSS",
+    "BREAKEVEN_STOP",
     "TAKE_PROFIT",
     "TRAILING_STOP",
     "NO_FOLLOW_THROUGH",

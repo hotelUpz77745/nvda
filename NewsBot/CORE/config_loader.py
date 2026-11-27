@@ -121,6 +121,7 @@ class StopLossConfig:
 @dataclass(frozen=True, slots=True)
 class BreakevenConfig:
     enabled: bool
+    trigger_atr_multiplier: float
     trigger_profit_ratio: float
     offset_profit_ratio: float
 
@@ -363,6 +364,7 @@ class StrictConfigLoader:
             take_profit_ratio=float(ex_raw["take_profit_ratio"]) if ex_raw["take_profit_ratio"] is not None else None,
             breakeven=BreakevenConfig(
                 enabled=bool(be_raw["enabled"]),
+                trigger_atr_multiplier=float(be_raw["trigger_atr_multiplier"]),
                 trigger_profit_ratio=float(be_raw["trigger_profit_ratio"]),
                 offset_profit_ratio=float(be_raw["offset_profit_ratio"]),
             ),
