@@ -1,0 +1,344 @@
+# Path: NewsBot/CORE/config_loader.py
+# Role: Строгий загрузчик и валидатор конфигураций NewsBot/NewsPaper (правило ['key'] и SSOT)
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from NewsBot.CORE.models import OrderKind
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalConfig:
+    """Капитал и режим сайзинга слота (без плеча в расчётах, SSOT из app.json['active_strategies'])."""
+
+    start_balance_usd: float
+    leverage_display: int
+    max_open_positions: Optional[int]
+    sizing_mode: str
+    reinvest_notional_equity_ratio: float
+    fixed_notional_usd: float
+
+
+@dataclass(frozen=True, slots=True)
+class WatchlistEntityConfig:
+    """Карта сущностей одного торгуемого тикера для Tier-0 префильтра."""
+
+    symbol: str
+    aliases: Tuple[str, ...]
+    sec_cik: Optional[str]
+    high_priority_terms: Tuple[str, ...]
+    negation_terms: Tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PrefilterConfig:
+    """Конфигурация Tier-0 детерминированного префильтра."""
+
+    proximity_max_chars: int
+    negation_window_chars: int
+    sec_8k_hard_rule_items: Tuple[str, ...]
+    hard_long_phrases: Tuple[str, ...]
+    hard_short_phrases: Tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ClassifierConfig:
+    """Конфигурация Tier-1 классификатора смысла и направления."""
+
+    engine: str
+    min_confidence_ratio: float
+    min_impact_score: int
+    block_if_rumor: bool
+    bullish_terms: Tuple[str, ...]
+    bearish_terms: Tuple[str, ...]
+    rumor_terms: Tuple[str, ...]
+    onnx_model_path: Optional[str]
+    onnx_tokenizer_path: Optional[str]
+    onnx_max_seq_len: int
+    slm_endpoint_url: Optional[str]
+    slm_model_name: Optional[str]
+    slm_timeout_sec: float
+    fast_api_url: Optional[str]
+    fast_api_model: Optional[str]
+    fast_api_key_env: str
+    fast_api_timeout_sec: float
+
+
+@dataclass(frozen=True, slots=True)
+class MicrostructureGateConfig:
+    """Конфигурация биржевого Анти-FOMO гейта (доли _ratio, секунды _sec, миллисекунды _ms)."""
+
+    max_event_age_ms: int
+    max_quote_age_ms: int
+    chase_window_sec: float
+    max_chase_move_ratio: float
+    macro_chase_window_sec: float
+    max_macro_chase_move_ratio: float
+    max_spread_ratio: float
+    min_top_book_notional_usd: Optional[float]
+    symbol_cooldown_sec: float
+    rolling_history_sec: float
+
+
+@dataclass(frozen=True, slots=True)
+class EntryExecutionConfig:
+    """Конфигурация типа входного ордера и буфера проскальзывания."""
+
+    order_type: OrderKind
+    ioc_slippage_cap_ratio: float
+    exit_on_opposite_news: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ExitManagementConfig:
+    """Конфигурация импульсного менеджера выходов (виртуальные SL/TP/Trailing/MaxHold)."""
+
+    stop_loss_ratio: Optional[float]
+    take_profit_ratio: Optional[float]
+    trailing_activation_ratio: Optional[float]
+    trailing_callback_ratio: Optional[float]
+    max_hold_sec: Optional[float]
+
+
+@dataclass(frozen=True, slots=True)
+class NewsStrategyPassport:
+    """Типизированный и провалидированный паспорт новостной импульсной стратегии."""
+
+    strategy_id: str
+    enabled: bool
+    symbols: Tuple[str, ...]
+    capital: CapitalConfig
+    watchlist_entities: Dict[str, WatchlistEntityConfig]
+    prefilter: PrefilterConfig
+    classifier: ClassifierConfig
+    microstructure_gate: MicrostructureGateConfig
+    entry_execution: EntryExecutionConfig
+    exit_management: ExitManagementConfig
+
+
+class StrictConfigLoader:
+    """Загружает JSON-конфиги строго через ['key'] без скрытых .get(..., default)."""
+
+    FORBIDDEN_PASSPORT_KEYS: Tuple[str, ...] = (
+        "symbols",
+        "enabled",
+        "capital",
+        "sizing",
+        "max_open_positions",
+    )
+
+    @staticmethod
+    def read_json(path: Path) -> Dict[str, Any]:
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(f"Config file not found: {p}")
+        with p.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON object in {p}")
+        return data
+
+    @classmethod
+    def load_strategy_passport(
+        cls,
+        path: Path,
+        slot_cfg: Dict[str, Any],
+        slot_id: str,
+    ) -> NewsStrategyPassport:
+        raw = cls.read_json(path)
+        return cls.parse_strategy_passport(raw=raw, slot_cfg=slot_cfg, slot_id=slot_id)
+
+    @classmethod
+    def load_primary_slot_passport(cls, bot_dir: Path, app_cfg: Dict[str, Any]) -> NewsStrategyPassport:
+        strategies_dir = (Path(bot_dir) / str(app_cfg["paths"]["strategies_dir"])).resolve()
+        for sid, s_cfg in app_cfg["active_strategies"].items():
+            if not isinstance(s_cfg, dict) or not bool(s_cfg["enabled"]):
+                continue
+            return cls.load_strategy_passport(
+                path=strategies_dir / str(s_cfg["passport"]),
+                slot_cfg=s_cfg,
+                slot_id=str(sid),
+            )
+        raise ValueError("No enabled strategy slot found in app_cfg['active_strategies']")
+
+    @classmethod
+    def parse_strategy_passport(
+        cls,
+        raw: Dict[str, Any],
+        slot_cfg: Dict[str, Any],
+        slot_id: str,
+    ) -> NewsStrategyPassport:
+        forbidden = [k for k in cls.FORBIDDEN_PASSPORT_KEYS if k in raw]
+        if forbidden:
+            raise ValueError(
+                f"SSOT violation in passport '{raw['strategy_id']}': "
+                f"keys {forbidden} belong strictly to app.json['active_strategies']"
+            )
+
+        sz_raw = slot_cfg["sizing"]
+        sz_mode = str(sz_raw["mode"]).strip().lower()
+        reinv_raw = sz_raw["reinvest"]
+        fix_raw = sz_raw["fixed"]
+        max_pos_raw = slot_cfg["max_open_positions"]
+
+        capital = CapitalConfig(
+            start_balance_usd=float(slot_cfg["start_balance_usd"]),
+            leverage_display=int(sz_raw["leverage_display"]),
+            max_open_positions=int(max_pos_raw) if max_pos_raw is not None else None,
+            sizing_mode=sz_mode,
+            reinvest_notional_equity_ratio=float(reinv_raw["notional_equity_ratio"]),
+            fixed_notional_usd=float(fix_raw["notional_usd"]),
+        )
+
+        symbols = tuple(str(s).upper().strip() for s in slot_cfg["symbols"])
+
+        entities_raw = raw["watchlist_entities"]
+        entities: Dict[str, WatchlistEntityConfig] = {}
+        for sym_key, ent in entities_raw.items():
+            sym_u = str(sym_key).upper().strip()
+            cik_raw = ent["sec_cik"]
+            entities[sym_u] = WatchlistEntityConfig(
+                symbol=sym_u,
+                aliases=tuple(str(a).strip() for a in ent["aliases"] if str(a).strip()),
+                sec_cik=str(cik_raw).strip() if cik_raw is not None else None,
+                high_priority_terms=tuple(str(t).strip() for t in ent["high_priority_terms"] if str(t).strip()),
+                negation_terms=tuple(str(n).strip() for n in ent["negation_terms"] if str(n).strip()),
+            )
+
+        pf_raw = raw["prefilter"]
+        prefilter = PrefilterConfig(
+            proximity_max_chars=int(pf_raw["proximity_max_chars"]),
+            negation_window_chars=int(pf_raw["negation_window_chars"]),
+            sec_8k_hard_rule_items=tuple(str(i).strip() for i in pf_raw["sec_8k_hard_rule_items"]),
+            hard_long_phrases=tuple(str(p).strip() for p in pf_raw["hard_long_phrases"]),
+            hard_short_phrases=tuple(str(p).strip() for p in pf_raw["hard_short_phrases"]),
+        )
+
+        cl_raw = raw["classifier"]
+        classifier = ClassifierConfig(
+            engine=str(cl_raw["engine"]).strip().lower(),
+            min_confidence_ratio=float(cl_raw["min_confidence_ratio"]),
+            min_impact_score=int(cl_raw["min_impact_score"]),
+            block_if_rumor=bool(cl_raw["block_if_rumor"]),
+            bullish_terms=tuple(str(t).strip() for t in cl_raw["bullish_terms"]),
+            bearish_terms=tuple(str(t).strip() for t in cl_raw["bearish_terms"]),
+            rumor_terms=tuple(str(t).strip() for t in cl_raw["rumor_terms"]),
+            onnx_model_path=str(cl_raw["onnx_model_path"]) if cl_raw["onnx_model_path"] is not None else None,
+            onnx_tokenizer_path=str(cl_raw["onnx_tokenizer_path"]) if cl_raw["onnx_tokenizer_path"] is not None else None,
+            onnx_max_seq_len=int(cl_raw["onnx_max_seq_len"]),
+            slm_endpoint_url=str(cl_raw["slm_endpoint_url"]) if cl_raw["slm_endpoint_url"] is not None else None,
+            slm_model_name=str(cl_raw["slm_model_name"]) if cl_raw["slm_model_name"] is not None else None,
+            slm_timeout_sec=float(cl_raw["slm_timeout_sec"]),
+            fast_api_url=str(cl_raw["fast_api_url"]) if cl_raw["fast_api_url"] is not None else None,
+            fast_api_model=str(cl_raw["fast_api_model"]) if cl_raw["fast_api_model"] is not None else None,
+            fast_api_key_env=str(cl_raw["fast_api_key_env"]).strip(),
+            fast_api_timeout_sec=float(cl_raw["fast_api_timeout_sec"]),
+        )
+
+        mg_raw = raw["microstructure_gate"]
+        min_book = mg_raw["min_top_book_notional_usd"]
+        gate = MicrostructureGateConfig(
+            max_event_age_ms=int(mg_raw["max_event_age_ms"]),
+            max_quote_age_ms=int(mg_raw["max_quote_age_ms"]),
+            chase_window_sec=float(mg_raw["chase_window_sec"]),
+            max_chase_move_ratio=float(mg_raw["max_chase_move_ratio"]),
+            macro_chase_window_sec=float(mg_raw["macro_chase_window_sec"]),
+            max_macro_chase_move_ratio=float(mg_raw["max_macro_chase_move_ratio"]),
+            max_spread_ratio=float(mg_raw["max_spread_ratio"]),
+            min_top_book_notional_usd=float(min_book) if min_book is not None else None,
+            symbol_cooldown_sec=float(mg_raw["symbol_cooldown_sec"]),
+            rolling_history_sec=float(mg_raw["rolling_history_sec"]),
+        )
+
+        ee_raw = raw["entry_execution"]
+        ord_type = str(ee_raw["order_type"]).upper().strip()
+        if ord_type not in ("LIMIT_IOC", "MARKET"):
+            raise ValueError(f"Unsupported entry_execution.order_type: {ord_type}")
+        entry_exec = EntryExecutionConfig(
+            order_type=ord_type,  # type: ignore[arg-type]
+            ioc_slippage_cap_ratio=float(ee_raw["ioc_slippage_cap_ratio"]),
+            exit_on_opposite_news=bool(ee_raw["exit_on_opposite_news"]),
+        )
+
+        ex_raw = raw["exit_management"]
+        exit_mgmt = ExitManagementConfig(
+            stop_loss_ratio=float(ex_raw["stop_loss_ratio"]) if ex_raw["stop_loss_ratio"] is not None else None,
+            take_profit_ratio=float(ex_raw["take_profit_ratio"]) if ex_raw["take_profit_ratio"] is not None else None,
+            trailing_activation_ratio=(
+                float(ex_raw["trailing_activation_ratio"])
+                if ex_raw["trailing_activation_ratio"] is not None
+                else None
+            ),
+            trailing_callback_ratio=(
+                float(ex_raw["trailing_callback_ratio"])
+                if ex_raw["trailing_callback_ratio"] is not None
+                else None
+            ),
+            max_hold_sec=float(ex_raw["max_hold_sec"]) if ex_raw["max_hold_sec"] is not None else None,
+        )
+
+        passport = NewsStrategyPassport(
+            strategy_id=str(slot_id),
+            enabled=bool(slot_cfg["enabled"]),
+            symbols=symbols,
+            capital=capital,
+            watchlist_entities=entities,
+            prefilter=prefilter,
+            classifier=classifier,
+            microstructure_gate=gate,
+            entry_execution=entry_exec,
+            exit_management=exit_mgmt,
+        )
+        cls._validate_passport(passport)
+        return passport
+
+    @staticmethod
+    def _validate_passport(p: NewsStrategyPassport) -> None:
+        if not p.symbols:
+            raise ValueError("Strategy symbols list must not be empty")
+        if p.capital.start_balance_usd <= 0.0:
+            raise ValueError("start_balance_usd must be positive")
+        if p.capital.sizing_mode not in ("reinvest", "fixed"):
+            raise ValueError(f"Unsupported sizing.mode: {p.capital.sizing_mode}")
+        if p.capital.sizing_mode == "reinvest" and p.capital.reinvest_notional_equity_ratio <= 0.0:
+            raise ValueError("reinvest.notional_equity_ratio must be positive")
+        if p.capital.sizing_mode == "fixed" and p.capital.fixed_notional_usd <= 0.0:
+            raise ValueError("fixed.notional_usd must be positive")
+        if p.capital.max_open_positions is not None and p.capital.max_open_positions < 1:
+            raise ValueError("max_open_positions must be >= 1 or null")
+
+        if p.classifier.engine not in ("rule_lexicon", "onnx_encoder", "slm_logit", "fast_api"):
+            raise ValueError(f"Unsupported classifier.engine: {p.classifier.engine}")
+        if not (0.0 < p.classifier.min_confidence_ratio <= 1.0):
+            raise ValueError("classifier.min_confidence_ratio must be in (0, 1]")
+        if not (1 <= p.classifier.min_impact_score <= 10):
+            raise ValueError("classifier.min_impact_score must be in [1, 10]")
+
+        mg = p.microstructure_gate
+        if mg.max_event_age_ms <= 0 or mg.max_quote_age_ms <= 0:
+            raise ValueError("microstructure_gate age limits must be > 0 ms")
+        if mg.max_chase_move_ratio <= 0.0 or mg.max_macro_chase_move_ratio <= 0.0 or mg.max_spread_ratio <= 0.0:
+            raise ValueError("microstructure_gate ratios must be positive")
+        if mg.rolling_history_sec < mg.macro_chase_window_sec:
+            raise ValueError("microstructure_gate.rolling_history_sec must be >= macro_chase_window_sec")
+
+        if p.entry_execution.ioc_slippage_cap_ratio <= 0.0:
+            raise ValueError("entry_execution.ioc_slippage_cap_ratio must be positive")
+
+        ex = p.exit_management
+        if ex.stop_loss_ratio is not None and ex.stop_loss_ratio <= 0.0:
+            raise ValueError("exit_management.stop_loss_ratio must be positive or null")
+        if ex.take_profit_ratio is not None and ex.take_profit_ratio <= 0.0:
+            raise ValueError("exit_management.take_profit_ratio must be positive or null")
+        if (ex.trailing_activation_ratio is None) != (ex.trailing_callback_ratio is None):
+            raise ValueError("trailing_activation_ratio and trailing_callback_ratio must both be set or both null")
+        if ex.trailing_activation_ratio is not None and ex.trailing_activation_ratio <= 0.0:
+            raise ValueError("trailing_activation_ratio must be positive")
+        if ex.trailing_callback_ratio is not None and ex.trailing_callback_ratio <= 0.0:
+            raise ValueError("trailing_callback_ratio must be positive")
+        if ex.max_hold_sec is not None and ex.max_hold_sec <= 0.0:
+            raise ValueError("exit_management.max_hold_sec must be positive or null")

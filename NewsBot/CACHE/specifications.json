@@ -1,0 +1,85 @@
+{
+  "updated_ts_ms": 1764201600000,
+  "symbols": [
+    {
+      "symbol": "NVDAUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "TSLAUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "TRUMPUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "BTCUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.00001"},
+        {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "MSTRUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "COINUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
+      "symbol": "BNBUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.01", "minQty": "0.01"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    }
+  ]
+}

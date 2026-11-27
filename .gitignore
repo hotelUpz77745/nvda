@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Secrets & local runtime state
+.env
+*.log
+*.log.*
+logs/
+NewsBot/logs/
+NewsPaper/logs/
+NewsAnalytics/data/
+NewsBot/CACHE/ipc/
+NewsBot/CFG/runtime/
+NewsPaper/CFG/runtime/
+NewsBot/ANALYTICS/LEDGERS/
+NewsBot/ANALYTICS/STATS/
+NewsPaper/ANALYTICS/LEDGERS/
+NewsPaper/ANALYTICS/STATS/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

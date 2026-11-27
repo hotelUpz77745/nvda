@@ -1,0 +1,175 @@
+{
+  "strategy_id": "impulse_core_v1",
+  "watchlist_entities": {
+    "NVDAUSDT": {
+      "aliases": ["NVDA", "Nvidia", "NVIDIA", "Jensen Huang", "Huang"],
+      "sec_cik": "0001045810",
+      "high_priority_terms": [
+        "CEO", "reinstated", "returns", "resigns", "fired", "ousted",
+        "export ban", "export restrictions", "BIS", "Commerce Department",
+        "guidance", "China chips", "H20", "Blackwell", "DOJ", "antitrust", "acquisition"
+      ],
+      "negation_terms": ["rumor", "unconfirmed", "denies", "denied", "fake", "parody", "satire", "false"]
+    },
+    "TSLAUSDT": {
+      "aliases": ["TSLA", "Tesla", "Elon Musk", "Musk"],
+      "sec_cik": "0001318605",
+      "high_priority_terms": [
+        "deliveries", "SEC", "NHTSA", "recall", "FSD", "robotaxi",
+        "steps down", "resigns", "reinstated", "lawsuit", "tariffs", "cybercab"
+      ],
+      "negation_terms": ["rumor", "unconfirmed", "denies", "fake", "parody", "satire"]
+    },
+    "TRUMPUSDT": {
+      "aliases": ["TRUMP", "Donald Trump", "President Trump", "White House", "Truth Social"],
+      "sec_cik": null,
+      "high_priority_terms": [
+        "tariff", "tariffs", "crypto reserve", "strategic reserve", "executive order",
+        "ban", "pause", "delay", "SEC chair", "crypto", "bitcoin"
+      ],
+      "negation_terms": ["parody", "fake", "satire", "rumor", "unconfirmed", "denies"]
+    },
+    "BTCUSDT": {
+      "aliases": ["BTC", "Bitcoin", "Federal Reserve", "Powell", "FOMC", "Spot Bitcoin ETF"],
+      "sec_cik": null,
+      "high_priority_terms": [
+        "rate cut", "rate hike", "emergency", "strategic bitcoin reserve",
+        "ETF approved", "ETF rejected", "SEC approves", "SEC sues", "hack", "insolvent"
+      ],
+      "negation_terms": ["rumor", "unconfirmed", "fake", "parody", "denies"]
+    },
+    "DOGEUSDT": {
+      "aliases": ["DOGE", "Dogecoin", "D.O.G.E", "Elon Musk"],
+      "sec_cik": null,
+      "high_priority_terms": [
+        "Dogecoin", "DOGE payment", "X Payments", "accepts DOGE", "SEC", "ETF"
+      ],
+      "negation_terms": ["rumor", "fake", "parody", "satire", "denies"]
+    },
+    "MSTRUSDT": {
+      "aliases": ["MSTR", "MicroStrategy", "Strategy Inc", "Michael Saylor", "Saylor"],
+      "sec_cik": "0001050446",
+      "high_priority_terms": [
+        "acquired", "purchases", "bitcoin", "convertible notes", "ATM offering",
+        "stock offering", "sells bitcoin", "SEC", "8-K"
+      ],
+      "negation_terms": ["rumor", "fake", "parody", "denies"]
+    },
+    "COINUSDT": {
+      "aliases": ["COIN", "Coinbase", "Brian Armstrong", "CFTC", "DOJ"],
+      "sec_cik": "0001679788",
+      "high_priority_terms": [
+        "SEC drops", "SEC dismisses", "SEC sues", "Wells notice", "lawsuit",
+        "settlement", "approved", "hack", "breach", "listing", "delisting"
+      ],
+      "negation_terms": ["rumor", "fake", "parody", "denies"]
+    }
+  },
+  "prefilter": {
+    "proximity_max_chars": 200,
+    "_desc_proximity_max_chars": "Максимальная дистанция в символах между сущностью (тикер/персона) и триггерным словом (200 символов)",
+    "negation_window_chars": 60,
+    "_desc_negation_window_chars": "Окно поиска стоп-слов отрицания вокруг триггера в символах (60 символов)",
+    "sec_8k_hard_rule_items": ["5.02", "1.01", "2.02"],
+    "_desc_sec_8k_hard_rule_items": "Коды SEC Form 8-K повышенного приоритета (5.02 = смена CEO/совета, 1.01 = сделка, 2.02 = результаты)",
+    "hard_long_phrases": [
+      "reinstated as ceo",
+      "returns as ceo",
+      "sec drops lawsuit",
+      "sec dismisses lawsuit",
+      "approves spot bitcoin etf",
+      "pauses tariffs",
+      "lifts export ban"
+    ],
+    "hard_short_phrases": [
+      "ceo resigns immediately",
+      "ceo fired",
+      "sec sues",
+      "imposes export ban",
+      "bans chip exports",
+      "files for bankruptcy",
+      "major security breach"
+    ]
+  },
+  "classifier": {
+    "engine": "rule_lexicon",
+    "_desc_engine": "Движок Tier-1: 'rule_lexicon' (старт <0.5мс) | 'onnx_encoder' (CPU INT8) | 'slm_logit' (GPU prefill) | 'fast_api'",
+    "min_confidence_ratio": 0.72,
+    "_desc_min_confidence_ratio": "Минимальная уверенность классификатора как доля от 1 (0.72 = 72%)",
+    "min_impact_score": 7,
+    "_desc_min_impact_score": "Минимальный балл значимости события от 1 до 10 (7 = сильный катализатор)",
+    "block_if_rumor": true,
+    "_desc_block_if_rumor": "true = блокировать события с флагом is_rumor=true",
+    "bullish_terms": [
+      "reinstated", "returns", "approved", "approves", "drops lawsuit", "dismisses",
+      "raises guidance", "beats estimates", "lifts ban", "pauses tariffs", "delays tariffs",
+      "strategic reserve", "partnership", "record deliveries", "acquired bitcoin", "rate cut",
+      "settlement favorable", "cleared", "exemption"
+    ],
+    "bearish_terms": [
+      "resigns", "fired", "ousted", "steps down", "sues", "lawsuit", "indicted",
+      "export ban", "export restrictions", "sanctions", "imposes tariffs", "tariff hike",
+      "cuts guidance", "misses estimates", "recall", "investigation", "wells notice",
+      "hack", "breach", "insolvent", "bankruptcy", "delisting", "rejected"
+    ],
+    "rumor_terms": [
+      "rumor", "rumours", "unconfirmed", "reportedly considering", "sources say maybe",
+      "parody", "satire", "fake", "hoax", "april fools", "denies", "debunked"
+    ],
+    "onnx_model_path": null,
+    "_desc_onnx_model_path": "Путь к INT8 ONNX файлу энкодера (DeBERTa/FinBERT) для engine='onnx_encoder'; null если не используется",
+    "onnx_tokenizer_path": null,
+    "onnx_max_seq_len": 128,
+    "slm_endpoint_url": null,
+    "_desc_slm_endpoint_url": "Локальный URL vLLM / llama.cpp (/v1/completions) для engine='slm_logit'; null если не используется",
+    "slm_model_name": null,
+    "slm_timeout_sec": 0.35,
+    "fast_api_url": null,
+    "_desc_fast_api_url": "URL внешнего быстрого OpenAI-совместимого LLM (Groq/Cerebras) для engine='fast_api'; null если не используется",
+    "fast_api_model": null,
+    "fast_api_key_env": "FAST_LLM_API_KEY",
+    "fast_api_timeout_sec": 1.5
+  },
+  "microstructure_gate": {
+    "max_event_age_ms": 5000,
+    "_desc_max_event_age_ms": "Максимальный возраст новости от source_ts_ms до гейта в мс (5000 = 5 сек)",
+    "max_quote_age_ms": 3000,
+    "_desc_max_quote_age_ms": "Максимальный возраст последнего тика @bookTicker в мс (3000 = 3 сек)",
+    "chase_window_sec": 3.0,
+    "_desc_chase_window_sec": "Короткое окно замера уже свершившегося ценового импульса в секундах (3.0 = 3 сек)",
+    "max_chase_move_ratio": 0.018,
+    "_desc_max_chase_move_ratio": "Максимальный сдвиг цены за chase_window_sec как доля от 1 (0.018 = 1.80%)",
+    "macro_chase_window_sec": 60.0,
+    "_desc_macro_chase_window_sec": "Среднее окно анти-FOMO защиты от входа в перегретый хай в секундах (60.0 = 1 мин)",
+    "max_macro_chase_move_ratio": 0.05,
+    "_desc_max_macro_chase_move_ratio": "Максимальный сдвиг за macro_chase_window_sec как доля от 1 (0.05 = 5.0%)",
+    "max_spread_ratio": 0.004,
+    "_desc_max_spread_ratio": "Максимально допустимый спред (ask-bid)/mid как доля от 1 (0.004 = 0.40%)",
+    "min_top_book_notional_usd": 5000.0,
+    "_desc_min_top_book_notional_usd": "Минимальная ликвидность на лучшем уровне стакана в USD (null = отключить проверку)",
+    "symbol_cooldown_sec": 120.0,
+    "_desc_symbol_cooldown_sec": "Кулдаун на повторный вход по одному тикеру в секундах (120.0 = 2 мин)",
+    "rolling_history_sec": 120.0,
+    "_desc_rolling_history_sec": "Глубина кольцевой истории тиков в памяти RollingMarketState в секундах (должна быть >= macro_chase_window_sec)"
+  },
+  "entry_execution": {
+    "order_type": "LIMIT_IOC",
+    "_desc_order_type": "Тип входного ордера: 'LIMIT_IOC' (лимитка с price_cap IOC) | 'MARKET' (чистый маркет HEDGE)",
+    "ioc_slippage_cap_ratio": 0.008,
+    "_desc_ioc_slippage_cap_ratio": "Максимальный буфер проскальзывания для LIMIT_IOC от best ask/bid как доля от 1 (0.008 = 0.80%)",
+    "exit_on_opposite_news": true,
+    "_desc_exit_on_opposite_news": "true = закрывать открытую позицию при противоположном подтверждённом новостном вердикте"
+  },
+  "exit_management": {
+    "stop_loss_ratio": 0.015,
+    "_desc_stop_loss_ratio": "Базовый виртуальный стоп-лосс от цены входа как доля от 1 (0.015 = 1.50%; null = отключен)",
+    "take_profit_ratio": null,
+    "_desc_take_profit_ratio": "Фиксированный виртуальный тейк-профит как доля от 1 (null = отключен, ловим импульс трейлингом)",
+    "trailing_activation_ratio": 0.02,
+    "_desc_trailing_activation_ratio": "Профит для активации трейлинг-стопа как доля от 1 (0.02 = +2.00%)",
+    "trailing_callback_ratio": 0.008,
+    "_desc_trailing_callback_ratio": "Откат от пика для срабатывания трейлинг-стопа как доля от 1 (0.008 = 0.80%)",
+    "max_hold_sec": 900.0,
+    "_desc_max_hold_sec": "Максимальное время удержания импульсной позиции в секундах (900.0 = 15 мин; null = без лимита)"
+  }
+}

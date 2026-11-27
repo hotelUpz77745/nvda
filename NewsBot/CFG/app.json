@@ -1,0 +1,222 @@
+{
+  "app": {
+    "name": "NewsImpulseBot",
+    "mode": "PROD",
+    "_desc_mode": "Режим работы: 'PROD' (боевой Binance Futures HEDGE) | 'PAPER' (бумажная торговля)",
+    "auto_start": false,
+    "_desc_auto_start": "true = автостарт торговли сразу; false = старт в паузе до нажатия Start в Telegram",
+    "game_loop_interval_sec": 0.05,
+    "_desc_game_loop_interval_sec": "Частота игровой лупы проверки виртуальных SL/TP/Trailing/MaxHold в секундах (0.05 = 20 раз/сек)",
+    "market_stream_ready_timeout_sec": 10.0,
+    "_desc_market_stream_ready_timeout_sec": "Таймаут ожидания подключения к Master/Slave IPC стриму стакана в секундах",
+    "time_zone": "UTC"
+  },
+  "logging": {
+    "level": "INFO",
+    "_desc_level": "Доступные уровни: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'",
+    "max_log_lines": 5000,
+    "_desc_max_log_lines": "Максимум строк в logs/all.log до ротации",
+    "backup_count": 5,
+    "_desc_backup_count": "Число хранимых ротированных файлов logs/all.log.1..N",
+    "log_to_console": true,
+    "log_to_file": true
+  },
+  "paths": {
+    "strategies_dir": "CFG/strategies",
+    "runtime_dir": "CFG/runtime",
+    "logs_dir": "logs",
+    "analytics_dir": "ANALYTICS"
+  },
+  "specs_cache": {
+    "path": "CACHE/specifications.json",
+    "_desc_path": "Путь к локальному кэшу биржевых спецификаций Binance Futures (tickSize, stepSize, minNotional)",
+    "ttl_sec": 86400,
+    "_desc_ttl_sec": "TTL кэша спецификаций в секундах (86400 = 24 часа)"
+  },
+  "market_stream": {
+    "ipc_dir": "CACHE/ipc",
+    "_desc_ipc_dir": "Общий каталог IPC lock для кластера NewsBot + NewsPaper (кто первый — тот Master с 1 WS к Binance)",
+    "host": "127.0.0.1",
+    "port": 48323,
+    "_desc_port": "Выделенный локальный TCP-порт IPC-хаба NewsBot/NewsPaper (не конфликтует с CLAVA 48223)",
+    "lock_name": "market_streamer.lock",
+    "chunk_size": 40,
+    "_desc_chunk_size": "Максимум символов на 1 комбинированный WS сокет Binance (@bookTicker + @aggTrade)",
+    "ping_sec": 15.0,
+    "reconnect_min_sec": 1.0,
+    "reconnect_max_sec": 25.0,
+    "peer_app_configs": [
+      "../NewsPaper/CFG/app.json"
+    ]
+  },
+  "news_feeds": {
+    "dedup_ring_size": 2000,
+    "_desc_dedup_ring_size": "Размер кольцевого буфера дедупликации событий в памяти (2000 последних новостей)",
+    "dedup_ttl_sec": 3600.0,
+    "_desc_dedup_ttl_sec": "Время хранения хэша новости в дедупликаторе в секундах (3600 = 1 час)",
+    "tree_news": {
+      "enabled": false,
+      "_desc_enabled": "Включить WS-стрим Tree News (требуется реальный TREE_NEWS_API_KEY в .env)",
+      "ws_url": "wss://news.treeofalpha.com/ws",
+      "api_key_env": "TREE_NEWS_API_KEY",
+      "ping_sec": 15.0,
+      "reconnect_min_sec": 1.0,
+      "reconnect_max_sec": 25.0
+    },
+    "synoptic": {
+      "enabled": false,
+      "_desc_enabled": "Включить WS-стрим Synoptic (требуется SYNOPTIC_API_KEY в .env)",
+      "ws_url": "wss://api.synoptic.com/v1/ws",
+      "api_key_env": "SYNOPTIC_API_KEY",
+      "ping_sec": 15.0,
+      "reconnect_min_sec": 1.0,
+      "reconnect_max_sec": 25.0
+    },
+    "sec_edgar": {
+      "enabled": true,
+      "_desc_enabled": "Бесплатный прямой поллинг SEC EDGAR Atom Form 8-K (или WS sec-api.io при ws_mode=true)",
+      "ws_mode": false,
+      "_desc_ws_mode": "false = бесплатный прямой SEC EDGAR Atom 8-K; true = платный wss://stream.sec-api.io",
+      "ws_url": "wss://stream.sec-api.io",
+      "api_key_env": "SEC_API_KEY",
+      "edgar_atom_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&start=0&count=40&output=atom",
+      "user_agent_env": "SEC_EDGAR_USER_AGENT",
+      "poll_interval_sec": 3.0,
+      "_desc_poll_interval_sec": "Период опроса бесплатного SEC EDGAR Atom в секундах (3.0 = безопасно в лимите SEC 10 req/sec)",
+      "http_timeout_sec": 8.0
+    },
+    "truth_social": {
+      "enabled": false,
+      "_desc_enabled": "DIY поллинг публичного Mastodon JSON эндпоинта Truth Social (опционально)",
+      "base_url": "https://truthsocial.com",
+      "account_ids": [
+        "107780257626128497"
+      ],
+      "_desc_account_ids": "Список Mastodon account_id для мониторинга (107780257626128497 = realDonaldTrump)",
+      "poll_interval_sec": 2.5,
+      "http_timeout_sec": 6.0
+    }
+  },
+  "telemetry_zmq": {
+    "enabled": true,
+    "_desc_enabled": "true = неблокирующий сброс событий и векторов задержек в ZeroMQ PUB для автономного NewsAnalytics",
+    "bind_endpoint": "tcp://127.0.0.1:48355",
+    "_desc_bind_endpoint": "Локальный адрес ZeroMQ PUB сокета Hot Path (NewsAnalytics подключается как SUB)",
+    "sndhwm": 2000,
+    "_desc_sndhwm": "High-Water Mark исходящей очереди ZMQ PUB (при переполнении пакеты тихо сбрасываются без блокировки Hot Path)"
+  },
+  "telegram": {
+    "enabled": true,
+    "_desc_enabled": "true = запустить Telegram-бота управления и алертов строго вне Hot Path (токен TG_TOKEN в .env)",
+    "allowed_users": [],
+    "_desc_allowed_users": "Список числовых Telegram user_id; пустой [] = доступ всем. Заполните свой user_id перед боем."
+  },
+  "delisting_detector": {
+    "enabled": true,
+    "_desc_enabled": "Двуконтурный авто-детектор делистинга Binance USD-M Futures (exchangeInfo + Binance CMS)",
+    "poll_interval_sec": 300.0,
+    "hard_close_sec": 14400.0,
+    "delivery_horizon_sec": 7776000.0,
+    "ms_per_sec": 1000,
+    "sec_per_hour": 3600.0,
+    "notify_telegram": true,
+    "quote_asset": "USDT",
+    "exchange_active_statuses": ["TRADING", "PENDING_TRADING"],
+    "news_catalog_id": 161,
+    "news_page_no": 1,
+    "news_page_size": 15,
+    "news_http_timeout_sec": 10.0,
+    "news_keywords": ["futures", "perpetual"],
+    "news_ticker_regex": "\\b[A-Z0-9]{2,15}\\b",
+    "news_ticker_stopwords": [
+      "UTC", "THE", "AND", "FOR", "BINANCE", "SPOT", "FUTURES", "NOTICE",
+      "DELIST", "DELISTING", "REMOVAL", "MARGIN", "LOAN", "CONTRACT",
+      "PERPETUAL", "WITH", "USD", "USDT", "FDUSD", "BUSD", "USDC", "API"
+    ]
+  },
+  "watchdog": {
+    "enabled": true,
+    "_desc_enabled": "Watchdog + тихий Telegram Heartbeat: контроль лупы, тишины WS стакана, тишины новостных фидов и IPC failover",
+    "loop_timeout_sec": 30.0,
+    "ws_silence_timeout_sec": 30.0,
+    "feed_silence_timeout_sec": 1800.0,
+    "_desc_feed_silence_timeout_sec": "Порог предупреждения о тишине всех активных новостных фидов в секундах (1800 = 30 мин)",
+    "check_interval_sec": 2.0,
+    "heartbeat_interval_sec": 300.0,
+    "heartbeat_autodelete_sec": 600.0,
+    "notify_role_switch": true
+  },
+  "equity_cutoff": {
+    "enabled": false,
+    "_desc_enabled": "Emergency Equity Cutoff — портфельный стоп-кран по просадке от HWM (выключен по умолчанию)",
+    "max_drawdown_ratio": 0.15,
+    "_desc_max_drawdown_ratio": "Максимально допустимая просадка от пика как доля от 1 (0.15 = -15%)",
+    "close_open_positions_on_trip": true,
+    "pause_runtime_on_trip": true,
+    "notify_telegram": true
+  },
+  "stale_tick_fallback": {
+    "enabled": true,
+    "_desc_enabled": "Страховочный REST-фоллбек цен (/fapi/v1/ticker/price) при тишине WS > stale_threshold_sec",
+    "stale_threshold_sec": 20.0,
+    "poll_interval_sec": 5.0,
+    "open_positions_only": false
+  },
+  "binance_futures": {
+    "base_url": "https://fapi.binance.com",
+    "_desc_base_url": "REST-адрес Binance USD-M Futures (HEDGE Mode, резервный канал + account/exchangeInfo)",
+    "ws_fapi_url": "wss://ws-fapi.binance.com/ws-fapi/v1",
+    "_desc_ws_fapi_url": "Основной скоростной WebSocket API для отправки ордеров order.place (TCP_NODELAY)",
+    "use_ws_order_api": true,
+    "_desc_use_ws_order_api": "true = отправка ордеров через persistent WS API с fallback на прогретый REST; false = только REST",
+    "ws_order_timeout_sec": 2.5,
+    "_desc_ws_order_timeout_sec": "Таймаут ожидания ACK ордера по WS API до fallback на REST в секундах",
+    "ws_ping_sec": 15.0,
+    "recv_window_ms": 5000,
+    "_desc_recv_window_ms": "Окно валидности подписанного запроса в мс (5000 = 5 сек для HFT)",
+    "timeout_sec": 5.0,
+    "time_slack_sec": 0.1,
+    "api_rate_limit_sec": 0.05,
+    "dry_run": true,
+    "_desc_dry_run": "true = безопасный сухой режим (ордера на биржу не уходят); false = боевые HEDGE ордера",
+    "taker_fee_rate": 0.0005,
+    "_desc_taker_fee_rate": "Комиссия taker как доля от 1 (0.0005 = 0.05%)"
+  },
+  "active_strategies": {
+    "_desc_sizing_guide": "Два явных режима сайзинга (без плеча в расчётах): 'reinvest' (доля equity) | 'fixed' (фиксированный USD notional).",
+    "news_impulse_main": {
+      "enabled": true,
+      "passport": "impulse_core_v1.json",
+      "api_key_name": "BINANCE_API_KEY",
+      "api_secret_name": "BINANCE_API_SECRET",
+      "ed25519_key_path_env": "BINANCE_ED25519_PRIVATE_KEY_PATH",
+      "start_balance_usd": 1000.0,
+      "_desc_start_balance_usd": "Стартовый расчётный капитал стратегии в USDT (1000.0 = $1,000)",
+      "max_open_positions": 3,
+      "_desc_max_open_positions": "Максимум одновременно открытых импульсных позиций (3 из вочлиста)",
+      "sizing": {
+        "mode": "fixed",
+        "_desc_mode": "Режим сайзинга: 'fixed' (фиксированный USD) | 'reinvest' (доля от текущего equity)",
+        "leverage_display": 10,
+        "_desc_leverage_display": "ТОЛЬКО ПОДСВЕТКА (в расчётах сайза не участвует; на бирже задаётся вручную)",
+        "reinvest": {
+          "notional_equity_ratio": 0.25,
+          "_desc_notional_equity_ratio": "Прямая доля от equity (0.25 = 25% -> $250 при equity $1,000)"
+        },
+        "fixed": {
+          "notional_usd": 200.0,
+          "_desc_notional_usd": "Фиксированный notional 1 импульсного входа в USDT (200.0 = $200)"
+        }
+      },
+      "symbols": [
+        "NVDAUSDT",
+        "TSLAUSDT",
+        "TRUMPUSDT",
+        "BTCUSDT",
+        "DOGEUSDT",
+        "MSTRUSDT",
+        "COINUSDT"
+      ]
+    }
+  }
+}
