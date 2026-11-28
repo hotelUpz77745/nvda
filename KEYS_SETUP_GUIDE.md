@@ -20,10 +20,10 @@
 
 | Уровень | Файл паспорта (`passport`) | Фиды (`feeds_override`) | Tier-1 Движок | Стакан | Обязательные ключи в `.env` |
 |---|---|---|---|---|---|
-| **0. PAPER (Токио Free)** | `impulse_paper_v1.json` *(по умолчанию в `NewsPaper`)* | `sec_edgar` + **`tree_news` (Free WS)** + **`rss_poller` (7 лент)** | `rule_lexicon` + Local NLP | `false` | `TG_TOKEN_PAPER`, `SEC_EDGAR_USER_AGENT` |
-| **1. PROD MIN** | `impulse_prod_min_v1.json` *(по умолчанию в `NewsBot`)* | `sec_edgar` | `rule_lexicon` + Local NLP | `false` | `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `TG_TOKEN_PROD`, `SEC_EDGAR_USER_AGENT` |
-| **2. PROD PRO** | `impulse_prod_pro_v1.json` *(скоростные WS-молнии)* | `sec_edgar` + **`tree_news` (Auth WS)** | `rule_lexicon` + Local NLP | **`true`** | Всё из `PROD MIN` + **`TREE_NEWS_API_KEY`** |
-| **3. PROD AI** | `impulse_prod_ai_v1.json` *(максимум: WS + гибридный ИИ)* | `sec_edgar` + **`tree_news` (Auth WS)** | **`hybrid`** (`rule`+NLP + Groq `llama-3.1-8b-instant`) | **`true`** | Всё из `PROD PRO` + **`FAST_LLM_API_KEY`** |
+| **0. PAPER** | `impulse_paper_v1.json` | `sec_edgar` + `tree_news` + `telegram_stream` + `rss_poller` | **`hybrid`** (`rule`+NLP + Groq `openai/gpt-oss-20b`) | `false` | `TG_TOKEN_PAPER`, `SEC_EDGAR_USER_AGENT` |
+| **1. PROD MIN** | `impulse_prod_min_v1.json` | `sec_edgar` | **`hybrid`** (`rule`+NLP + Groq `openai/gpt-oss-20b`) | `false` | `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `TG_TOKEN_PROD`, `SEC_EDGAR_USER_AGENT` |
+| **2. PROD PRO** | `impulse_prod_pro_v1.json` | `sec_edgar` + **`tree_news`** | **`hybrid`** (`rule`+NLP + Groq `openai/gpt-oss-20b`) | **`true`** | Всё из `PROD MIN` + **`TREE_NEWS_API_KEY`** |
+| **3. PROD AI (MAX)** | `impulse_prod_ai_v1.json` *(выбран в `NewsBot` и `NewsPaper`!)* | **`tree_news` + `synoptic` (10 стримов) + `telegram_stream` (8 каналов) + `sec_edgar` + `rss_poller` (7 лент)** | **`hybrid`** (`rule`+NLP + Groq `openai/gpt-oss-20b`) | **`true`** | Всё из `PROD PRO` + **`SYNOPTIC_API_KEY`**, **`TG_API_ID`**, **`TG_API_HASH`**, **`FAST_LLM_API_KEY`** |
 
 ---
 
