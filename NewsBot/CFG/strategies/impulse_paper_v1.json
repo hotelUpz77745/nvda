@@ -12,7 +12,8 @@
     "tree_news": true,
     "rss_poller": true,
     "synoptic": false,
-    "truth_social": false
+    "truth_social": false,
+    "telegram_stream": true
   },
   "_desc_feeds_override": "Какие новостные фиды включает этот паспорт поверх app.json[news_feeds]",
   "watchlist_entities": {
@@ -266,7 +267,7 @@
     ]
   },
   "classifier": {
-    "engine": "rule_lexicon",
+    "engine": "hybrid",
     "_desc_engine": "Движок Tier-1: 'rule_lexicon' (<0.3мс) | 'hybrid' (быстрый rule + ИИ-фоллбек на неоднозначных) | 'onnx_encoder' | 'slm_logit' | 'fast_api'",
     "hybrid_fallback_engine": "fast_api",
     "_desc_hybrid_fallback_engine": "Резервный ИИ-движок для engine='hybrid' на неоднозначных заголовках ('fast_api' | 'onnx_encoder' | 'slm_logit')",
@@ -410,11 +411,11 @@
     "_desc_slm_endpoint_url": "Локальный URL vLLM / llama.cpp (/v1/completions) для engine='slm_logit'; null если не используется",
     "slm_model_name": null,
     "slm_timeout_sec": 0.35,
-    "fast_api_url": null,
+    "fast_api_url": "https://api.groq.com/openai/v1/chat/completions",
     "_desc_fast_api_url": "URL внешнего быстрого OpenAI-совместимого LLM (Groq/Cerebras) для engine='fast_api'; null если не используется",
-    "fast_api_model": null,
+    "fast_api_model": "openai/gpt-oss-20b",
     "fast_api_key_env": "FAST_LLM_API_KEY",
-    "fast_api_timeout_sec": 1.5,
+    "fast_api_timeout_sec": 3.0,
     "editorial_terms": [
       "outlook",
       "here's how",

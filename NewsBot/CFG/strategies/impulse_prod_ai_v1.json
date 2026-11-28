@@ -16,7 +16,8 @@
     "tree_news": true,
     "synoptic": false,
     "truth_social": false,
-    "rss_poller": false
+    "rss_poller": false,
+    "telegram_stream": false
   },
   "_desc_feeds_override": "Какие новостные фиды включает этот паспорт поверх app.json[news_feeds]",
   "watchlist_entities": {
@@ -416,9 +417,9 @@
     "slm_timeout_sec": 0.35,
     "fast_api_url": "https://api.groq.com/openai/v1/chat/completions",
     "_desc_fast_api_url": "URL внешнего быстрого OpenAI-совместимого LLM (Groq/Cerebras) для engine='fast_api'; null если не используется",
-    "fast_api_model": "llama-3.1-8b-instant",
+    "fast_api_model": "openai/gpt-oss-20b",
     "fast_api_key_env": "FAST_LLM_API_KEY",
-    "fast_api_timeout_sec": 1.5,
+    "fast_api_timeout_sec": 3.0,
     "editorial_terms": [
       "outlook",
       "here's how",

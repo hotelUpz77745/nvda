@@ -58,7 +58,7 @@
     },
     "synoptic": {
       "enabled": false,
-      "ws_url": "wss://api.synoptic.com/v1/ws",
+      "ws_url": "wss://ws.api.synoptic.com/v1/on-stream-post",
       "api_key_env": "SYNOPTIC_API_KEY",
       "ping_sec": 15.0,
       "reconnect_min_sec": 1.0,
@@ -119,6 +119,22 @@
           "url": "https://news.google.com/rss/search?q=(Nvidia+OR+Tesla+OR+Trump+tariffs+OR+MicroStrategy+OR+Coinbase+OR+Dogecoin)+when:1h&hl=en-US&gl=US&ceid=US:en"
         }
       ]
+    },
+    "telegram_stream": {
+      "enabled": true,
+      "_desc_enabled": "true = бесплатный real-time MTProto PUSH-стрим новостных Telegram-каналов через Telethon (<300мс, 0 поллинга)",
+      "api_id_env": "TG_API_ID",
+      "api_hash_env": "TG_API_HASH",
+      "session_path": "NewsBot/CACHE/tg_news_stream",
+      "_desc_session_path": "Путь к файлу сессии Telethon (создаётся 1 раз: python NewsBot/INGESTION/telegram_stream_feed.py --auth)",
+      "channels": [
+        "TreeNewsFeed",
+        "tier10k",
+        "WatcherGuru",
+        "BWEnews",
+        "binance_announcements"
+      ],
+      "_desc_channels": "Публичные breaking-каналы Telegram для мгновенной подписки (без @)"
     }
   },
   "telemetry_zmq": {

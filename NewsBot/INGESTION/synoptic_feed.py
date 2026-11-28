@@ -126,6 +126,7 @@ class SynopticWsFeed(BaseNewsFeed):
                 try:
                     async with self._session.ws_connect(
                         url,
+                        headers={"x-api-key": self.api_key},
                         autoping=True,
                         heartbeat=self.cfg.ping_sec,
                         receive_timeout=self.cfg.ping_sec * 3.0,

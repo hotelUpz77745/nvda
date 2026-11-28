@@ -400,6 +400,11 @@ class NewsInterpreterBacktester:
         md_path, json_path = self.report_writer.write_report_files(summary)
         summary = dataclasses.replace(summary, report_md_path=md_path, report_json_path=json_path)
         self.report_writer.print_summary_table(summary)
+        if hasattr(self.classifier, "fast_path_hits") and hasattr(self.classifier, "ai_escalations"):
+            self.logger.info(
+                f"[HYBRID_STATS] fast_path_hits={self.classifier.fast_path_hits} | "
+                f"ai_escalations={self.classifier.ai_escalations}"
+            )
         return summary
 
 

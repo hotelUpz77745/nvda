@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import unittest
 from pathlib import Path
 
 from NewsBot.CLASSIFIER.classifier_factory import ClassifierFactory
 from NewsBot.CLASSIFIER.fast_api_classifier import FastApiLlmClassifier
+from NewsBot.CLASSIFIER.hybrid_classifier import HybridNewsClassifier
 from NewsBot.CLASSIFIER.onnx_classifier import OnnxEncoderClassifier
 from NewsBot.CLASSIFIER.rule_classifier import RuleLexiconClassifier
 from NewsBot.CLASSIFIER.slm_logit_classifier import LocalSlmLogitClassifier
@@ -29,7 +31,10 @@ class TestClassifiersTier1(unittest.TestCase):
         return PrefilterMatch(ev, ("NVDAUSDT",), ("CEO",), hard_side, "hard_phrase:test" if hard_side else None, 1002)
 
     def test_factory_creates_rule_lexicon_and_scores_long_short_neutral(self) -> None:
-        clf = ClassifierFactory.create(self.cfg)
+        hybrid_clf = ClassifierFactory.create(self.cfg)
+        self.assertIsInstance(hybrid_clf, HybridNewsClassifier)
+
+        clf = ClassifierFactory.create(dataclasses.replace(self.cfg, engine="rule_lexicon"))
         self.assertIsInstance(clf, RuleLexiconClassifier)
 
         v_long = asyncio.run(clf.classify(self._make_match("Nvidia raises guidance and beats estimates"), "NVDAUSDT"))

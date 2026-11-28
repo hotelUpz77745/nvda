@@ -13,6 +13,7 @@ from NewsBot.INGESTION.replay_mock_feed import ReplayMockFeed
 from NewsBot.INGESTION.rss_poller_feed import FreeRssMultiPollerFeed, RssFeedEndpoint, RssPollerConfig
 from NewsBot.INGESTION.sec_edgar_feed import SecEdgarConfig, SecEdgarFeed
 from NewsBot.INGESTION.synoptic_feed import SynopticWsFeed
+from NewsBot.INGESTION.telegram_stream_feed import TelegramStreamConfig, TelegramStreamFeed
 from NewsBot.INGESTION.tree_news_feed import TreeNewsConfig, TreeNewsWsFeed
 from NewsBot.INGESTION.truth_social_feed import TruthSocialPollerFeed
 
@@ -189,6 +190,31 @@ class TestIngestionAndDedup(unittest.TestCase):
 
         asyncio.run(_poll_twice())
         self.assertEqual(len(got), 1)
+
+    def test_telegram_stream_feed_parser_and_config(self) -> None:
+        cfg = TelegramStreamConfig.from_dict(
+            {
+                "enabled": True,
+                "api_id_env": "TG_API_ID",
+                "api_hash_env": "TG_API_HASH",
+                "session_path": "NewsBot/CACHE/tg_news_stream",
+                "channels": ["@TreeNewsFeed", "tier10k"],
+            }
+        )
+        self.assertEqual(cfg.channels, ("TreeNewsFeed", "tier10k"))
+        ev = TelegramStreamFeed.parse_message_text(
+            msg_id=42,
+            channel="@TreeNewsFeed",
+            raw_text="BREAKING: $NVDA board reinstates Jensen Huang as CEO immediately\nMore details soon.",
+            msg_ts_ms=1700000000000,
+            recv_ts_ms=1700000000120,
+        )
+        self.assertIsNotNone(ev)
+        assert ev is not None
+        self.assertEqual(ev.source, "tg_treenewsfeed")
+        self.assertEqual(ev.author, "@treenewsfeed")
+        self.assertIn("NVDAUSDT", ev.raw_symbols)
+        self.assertEqual(ev.url, "https://t.me/treenewsfeed/42")
 
 
 if __name__ == "__main__":

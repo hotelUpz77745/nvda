@@ -15,6 +15,7 @@ from NewsBot.INGESTION.deduplicator import EventDeduplicator
 from NewsBot.INGESTION.rss_poller_feed import FreeRssMultiPollerFeed, RssPollerConfig
 from NewsBot.INGESTION.sec_edgar_feed import SecEdgarConfig, SecEdgarFeed
 from NewsBot.INGESTION.synoptic_feed import SynopticConfig, SynopticWsFeed
+from NewsBot.INGESTION.telegram_stream_feed import TelegramStreamConfig, TelegramStreamFeed
 from NewsBot.INGESTION.tree_news_feed import TreeNewsConfig, TreeNewsWsFeed
 from NewsBot.INGESTION.truth_social_feed import TruthSocialConfig, TruthSocialPollerFeed
 
@@ -74,6 +75,10 @@ class MultiFeedIngestionHub:
         rss_cfg = RssPollerConfig.from_dict(news_feeds_cfg["rss_poller"])
         if rss_cfg.enabled:
             feeds.append(FreeRssMultiPollerFeed(rss_cfg))
+
+        tg_stream_cfg = TelegramStreamConfig.from_dict(news_feeds_cfg["telegram_stream"])
+        if tg_stream_cfg.enabled:
+            feeds.append(TelegramStreamFeed(tg_stream_cfg))
 
         if extra_feeds:
             feeds.extend(extra_feeds)

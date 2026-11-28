@@ -14,6 +14,7 @@ from NewsBot.CLASSIFIER.base_classifier import BaseNewsClassifier
 from NewsBot.CORE.config_loader import ClassifierConfig
 from NewsBot.CORE.fast_json import loads_json
 from NewsBot.CORE.models import ClassificationVerdict, PrefilterMatch, VerdictSide
+from NewsBot.INGESTION.base_feed import is_placeholder_secret
 
 FastApiTransportFn = Callable[[str, Dict[str, str], Dict[str, Any], float], Dict[str, Any]]
 
@@ -43,14 +44,19 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        model_name = self.cfg.fast_api_model or "openai/gpt-oss-20b"
         payload: Dict[str, Any] = {
-            "model": self.cfg.fast_api_model or "llama-3.1-8b-instant",
+            "model": model_name,
             "temperature": 0.0,
+            "max_completion_tokens": 256,
             "response_format": {"type": "json_object"},
             "messages": [
                 {
                     "role": "system",
                     "content": (
+                        "You are an intraday breaking-news catalyst classifier for Binance Futures. "
+                        "Classify ONLY immediate price-moving breaking news for the given symbol. "
+                        "Editorial, analysis, recaps, rumors, or non-catalysts -> side=NEUTRAL, impact_score<=4. "
                         "Return strict JSON: "
                         '{"side":"LONG"|"SHORT"|"NEUTRAL","confidence_ratio":0..1,"impact_score":1..10,"is_rumor":bool,"reason":"short"}'
                     ),
@@ -58,6 +64,8 @@ class FastApiLlmClassifier(BaseNewsClassifier):
                 {"role": "user", "content": f"Symbol: {symbol}\nNews: {text[:600]}"},
             ],
         }
+        if "gpt-oss" in model_name.lower():
+            payload["reasoning_effort"] = "low"
         url = str(self.cfg.fast_api_url or "")
         if self._transport is not None:
             return self._transport(url, headers, payload, self.cfg.fast_api_timeout_sec)
@@ -67,6 +75,17 @@ class FastApiLlmClassifier(BaseNewsClassifier):
         return data if isinstance(data, dict) else {}
 
     async def classify(self, match: PrefilterMatch, symbol: str) -> ClassificationVerdict:
+        if self._transport is None and is_placeholder_secret(self.api_key):
+            return ClassificationVerdict(
+                symbol=symbol.upper(),
+                side="NEUTRAL",
+                confidence_ratio=0.0,
+                impact_score=1,
+                is_rumor=False,
+                engine=self.engine_name,
+                classify_ts_ms=self._now_ms_fn(),
+                reason="missing_api_key",
+            )
         raw = await asyncio.to_thread(self._call_sync, symbol.upper(), match.event.combined_text)
         choices = raw.get("choices")
         content = ""

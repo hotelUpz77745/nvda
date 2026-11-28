@@ -35,6 +35,8 @@ class HybridNewsClassifier(BaseNewsClassifier):
         self.fast_classifier = fast_classifier or RuleLexiconClassifier(cfg)
         self.fallback_classifier = fallback_classifier
         self.logger = UnifiedLogger("HybridClassifier")
+        self.fast_path_hits: int = 0
+        self.ai_escalations: int = 0
 
     def _should_escalate_to_ai(self, fast_verdict: ClassificationVerdict) -> bool:
         if self.fallback_classifier is None:
@@ -52,14 +54,20 @@ class HybridNewsClassifier(BaseNewsClassifier):
     async def classify(self, match: PrefilterMatch, symbol: str) -> ClassificationVerdict:
         fast_v = await self.fast_classifier.classify(match, symbol)
         if not self._should_escalate_to_ai(fast_v):
+            self.fast_path_hits += 1
             return fast_v
 
         assert self.fallback_classifier is not None
+        self.ai_escalations += 1
         try:
             ai_v = await self.fallback_classifier.classify(match, symbol)
             # Если ИИ-движок не сконфигурирован (вернул missing_api_key / not_configured), не теряем быстрый вердикт
             if any(tag in ai_v.reason for tag in ("missing_api_key", "not_configured", "unavailable", "error")):
                 return fast_v
+            self.logger.info(
+                f"[HYBRID_AI][{symbol}] fast={fast_v.side}({fast_v.confidence_ratio:.2f},{fast_v.reason}) "
+                f"-> AI={ai_v.side}({ai_v.confidence_ratio:.2f},imp={ai_v.impact_score},{ai_v.reason})"
+            )
             return ai_v
         except Exception as exc:
             self.logger.warning(f"[HYBRID] AI fallback failed ({exc}); keeping fast rule verdict")
