@@ -81,3 +81,9 @@ if __name__ == "__main__":
 # Cold-Path аналитика:         python NewsAnalytics/main.py      (--report для лидерборда фидов)
 # Все автотесты:              python -m unittest discover -s tests -v
 
+
+
+
+# source C:/Users/User/Desktop/My_Pro/HP_EliteBook_735_old/WORKSPACE/COMMON/.ssh-autostart.sh
+
+# taskkill /F /IM python.exe
