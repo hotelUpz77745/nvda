@@ -9,7 +9,7 @@ import datetime
 import os
 import sys
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Any, List, Optional, Sequence
 
 ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
@@ -70,7 +70,7 @@ async def run_auth_helper(argv: Optional[Sequence[str]] = None) -> int:
         session_file.unlink()
         print(f"[RESET] Удалена старая сессия: {session_file}")
 
-    client = TelegramClient(str(session_stem), api_id, raw_hash)
+    client: Any = TelegramClient(str(session_stem), api_id, raw_hash)
     await client.connect()
     try:
         is_auth = await client.is_user_authorized()

@@ -216,7 +216,7 @@ async def _interactive_auth_cli() -> None:
         raise SystemExit("Проверьте TG_API_ID и TG_API_HASH в .env!")
 
     feed.session_file.parent.mkdir(parents=True, exist_ok=True)
-    client = TelegramClient(str(feed.session_file), api_id_int, feed.api_hash)
+    client: Any = TelegramClient(str(feed.session_file), api_id_int, feed.api_hash)
     await client.start()
     me = await client.get_me()
     print(f"OK! Авторизован как @{getattr(me, 'username', None) or getattr(me, 'id', '?')}")
