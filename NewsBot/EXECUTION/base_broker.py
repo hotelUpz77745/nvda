@@ -1,10 +1,10 @@
 # Path: NewsBot/EXECUTION/base_broker.py
-# Role: Абстрактный контракт брокера исполнения ExecutionBroker (единый для PROD и PAPER)
+# Role: Абстрактный контракт брокера исполнения ExecutionBroker (единый для PROD и PAPER, включая параллельный HEDGE-переворот)
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from NewsBot.CORE.models import BookTickerTick, ClosedTrade, ExitReasonType, OpenPosition, OrderPlan, SideType
 
@@ -56,6 +56,25 @@ class ExecutionBroker(ABC):
     def submit_close_market(self, symbol: str, reason: ExitReasonType = "MANUAL_CLOSE") -> bool:
         raise NotImplementedError
 
+    async def submit_close_market_async(self, symbol: str, reason: ExitReasonType = "MANUAL_CLOSE") -> bool:
+        return self.submit_close_market(symbol, reason=reason)
+
+    async def submit_parallel_hedge_flip(
+        self,
+        close_symbol: str,
+        close_side: SideType,
+        open_plan: OrderPlan,
+        close_reason: ExitReasonType = "OPPOSITE_NEWS",
+    ) -> Tuple[bool, bool]:
+        """Параллельный HEDGE-переворот: закрывает старую ногу и открывает противоположную одновременно."""
+        close_ok = await self.submit_close_market_async(close_symbol, reason=close_reason)
+        open_ok = await self.submit_entry_order(open_plan) if close_ok else False
+        return close_ok, open_ok
+
     @abstractmethod
-    def check_virtual_triggers(self, now_ms: Optional[int] = None) -> List[ClosedTrade]:
+    def check_virtual_triggers(
+        self,
+        now_ms: Optional[int] = None,
+        skip_symbols: Optional[Set[str]] = None,
+    ) -> List[ClosedTrade]:
         raise NotImplementedError

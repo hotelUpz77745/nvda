@@ -1,22 +1,49 @@
 # Path: API/BINANCE/rest_client.py
-# Role: Прогретый REST-адаптер Binance USD-M Futures (HEDGE Mode, LIMIT IOC + MARKET, HMAC-SHA256)
+# Role: Прогретый REST-адаптер Binance USD-M Futures (sync + async aiohttp TCP_NODELAY + POST /order/test warmup)
 
 from __future__ import annotations
 
 import hashlib
 import hmac
 import os
+import socket
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+import aiohttp
 import requests
 
+from API.BINANCE.rest_warmup import BinancePostWarmupLoop
 from NewsBot.CORE.models import OrderKind, SideType
 from NewsBot.CORE.spec_manager import format_decimal_str
 
 HttpTransportFn = Callable[[str, str, Dict[str, str], Optional[Dict[str, Any]], float], Any]
+AsyncHttpTransportFn = Callable[[str, str, Dict[str, str], Optional[Dict[str, Any]], float], Awaitable[Any]]
+
+
+def make_nodelay_connector(limit: int = 16, keepalive_timeout: float = 60.0) -> aiohttp.TCPConnector:
+    """Создаёт IPv4 aiohttp TCPConnector с keep-alive и DNS-кэшем для минимальной латентности."""
+    return aiohttp.TCPConnector(
+        family=socket.AF_INET,
+        limit=limit,
+        ttl_dns_cache=300,
+        keepalive_timeout=keepalive_timeout,
+        enable_cleanup_closed=True,
+    )
+
+
+def apply_tcp_nodelay(response: aiohttp.ClientResponse) -> None:
+    """Включает TCP_NODELAY на активном сокете keep-alive соединения (если транспорт доступен)."""
+    conn = getattr(response, "connection", None)
+    transport = getattr(conn, "transport", None) if conn is not None else None
+    sock = transport.get_extra_info("socket") if transport is not None else None
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +60,11 @@ class BinanceFuturesConfig:
     time_slack_sec: float
     api_rate_limit_sec: float
     taker_fee_rate: float
+    rest_keepalive_enabled: bool = False
+    rest_keepalive_interval_sec: float = 25.0
+    rest_idle_warmup_sec: float = 20.0
+    rest_warmup_endpoint: str = "/fapi/v1/order/test"
+    rest_warmup_symbol: str = "BTCUSDT"
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "BinanceFuturesConfig":
@@ -47,15 +79,20 @@ class BinanceFuturesConfig:
             time_slack_sec=float(raw["time_slack_sec"]),
             api_rate_limit_sec=float(raw["api_rate_limit_sec"]),
             taker_fee_rate=float(raw["taker_fee_rate"]),
+            rest_keepalive_enabled=bool(raw["rest_keepalive_enabled"]),
+            rest_keepalive_interval_sec=float(raw["rest_keepalive_interval_sec"]),
+            rest_idle_warmup_sec=float(raw["rest_idle_warmup_sec"]),
+            rest_warmup_endpoint=str(raw["rest_warmup_endpoint"]).strip(),
+            rest_warmup_symbol=str(raw["rest_warmup_symbol"]).upper().strip(),
         )
 
 
 class BinanceFuturesRestClient:
     """
     Прогретый REST-клиент Binance USD-M Futures (HEDGE Mode):
-    - основной канал для exchangeInfo / account / prices_bulk и резервный канал для ордеров;
-    - поддерживает HEDGE MARKET и HEDGE LIMIT IOC (с жестким price_cap);
-    - keep-alive сессия с возможностью периодического прогрева /fapi/v1/ping.
+    - sync requests.Session для фоновых GET (exchangeInfo, klines, account, prices_bulk);
+    - persistent async aiohttp.ClientSession (IPv4 + TCP_NODELAY + keep-alive) для HFT POST ордеров;
+    - официальный фоновый POST-прогрев через /fapi/v1/order/test (0 ордеров, HTTP 200 {}).
     """
 
     def __init__(
@@ -66,6 +103,7 @@ class BinanceFuturesRestClient:
         api_key: Optional[str] = None,
         api_secret: Optional[str] = None,
         transport: Optional[HttpTransportFn] = None,
+        async_transport: Optional[AsyncHttpTransportFn] = None,
     ):
         self.cfg = cfg
         self.api_key_name = api_key_name.strip()
@@ -73,8 +111,32 @@ class BinanceFuturesRestClient:
         self.api_key: str = api_key if api_key is not None else os.environ.get(self.api_key_name, "")
         self.api_secret: str = api_secret if api_secret is not None else os.environ.get(self.api_secret_name, "")
         self._session = requests.Session()
+        self._async_session: Optional[aiohttp.ClientSession] = None
         self._transport = transport
+        self._async_transport = async_transport
         self._last_send_mono: float = 0.0
+        self.last_post_mono: float = 0.0
+        self.post_warmup = BinancePostWarmupLoop(self)
+
+    def _prepare_signed(
+        self,
+        path: str,
+        params: Optional[Dict[str, Any]],
+        signed: bool,
+    ) -> tuple[str, Dict[str, str], Dict[str, Any]]:
+        safe_params: Dict[str, Any] = dict(params) if params else {}
+        headers: Dict[str, str] = {}
+        url = f"{self.cfg.base_url}{path}"
+        if signed:
+            if not self.api_key or not self.api_secret:
+                raise RuntimeError(f"API credentials missing in env ({self.api_key_name} / {self.api_secret_name})")
+            safe_params["timestamp"] = int((time.time() - self.cfg.time_slack_sec) * 1000)
+            safe_params["recvWindow"] = self.cfg.recv_window_ms
+            query = urllib.parse.urlencode(safe_params, safe=",")
+            sig = hmac.new(self.api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
+            safe_params["signature"] = sig
+            headers["X-MBX-APIKEY"] = self.api_key
+        return url, headers, safe_params
 
     def _default_transport(
         self,
@@ -102,25 +164,66 @@ class BinanceFuturesRestClient:
                 time.sleep(self.cfg.api_rate_limit_sec - elapsed)
             self._last_send_mono = time.monotonic()
 
-        safe_params: Dict[str, Any] = dict(params) if params else {}
-        headers: Dict[str, str] = {}
-        url = f"{self.cfg.base_url}{path}"
-
-        if signed:
-            if not self.api_key or not self.api_secret:
-                raise RuntimeError(f"API credentials missing in env ({self.api_key_name} / {self.api_secret_name})")
-            safe_params["timestamp"] = int((time.time() - self.cfg.time_slack_sec) * 1000)
-            safe_params["recvWindow"] = self.cfg.recv_window_ms
-            query = urllib.parse.urlencode(safe_params, safe=",")
-            sig = hmac.new(self.api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
-            safe_params["signature"] = sig
-            headers["X-MBX-APIKEY"] = self.api_key
-
+        url, headers, safe_params = self._prepare_signed(path, params, signed)
         fn = self._transport if self._transport is not None else self._default_transport
+        if method.upper() == "POST":
+            self.last_post_mono = time.monotonic()
         return fn(method.upper(), url, headers, safe_params, self.cfg.timeout_sec)
 
+    async def _get_async_session(self) -> aiohttp.ClientSession:
+        if self._async_session is None or self._async_session.closed:
+            self._async_session = aiohttp.ClientSession(
+                connector=make_nodelay_connector(limit=16, keepalive_timeout=60.0),
+                timeout=aiohttp.ClientTimeout(total=self.cfg.timeout_sec),
+            )
+        return self._async_session
+
+    async def _request_async(
+        self,
+        method: str,
+        path: str,
+        params: Optional[Dict[str, Any]] = None,
+        signed: bool = False,
+    ) -> Any:
+        url, headers, safe_params = self._prepare_signed(path, params, signed)
+        method_u = method.upper()
+        if method_u == "POST":
+            self.last_post_mono = time.monotonic()
+        if self._async_transport is not None:
+            return await self._async_transport(method_u, url, headers, safe_params, self.cfg.timeout_sec)
+        if self._transport is not None:
+            return self._transport(method_u, url, headers, safe_params, self.cfg.timeout_sec)
+
+        session = await self._get_async_session()
+        async with session.request(method_u, url, headers=headers, params=safe_params) as resp:
+            apply_tcp_nodelay(resp)
+            if resp.status >= 400:
+                txt = await resp.text()
+                raise RuntimeError(f"Binance API HTTP {resp.status}: {txt[:300]}")
+            return await resp.json()
+
+    async def post_warmup_test_async(self) -> Dict[str, Any]:
+        """Официальный подписанный POST /fapi/v1/order/test (HTTP 200 {}, не создаёт ордер, держит POST TLS горячим)."""
+        params: Dict[str, Any] = {
+            "symbol": self.cfg.rest_warmup_symbol,
+            "side": "BUY",
+            "positionSide": "LONG",
+            "type": "MARKET",
+            "quantity": "0.001",
+        }
+        data = await self._request_async("POST", self.cfg.rest_warmup_endpoint, params=params, signed=True)
+        return data if isinstance(data, dict) else {}
+
+    async def start_post_warmup(self) -> None:
+        await self.post_warmup.start()
+
+    async def aclose(self) -> None:
+        await self.post_warmup.stop()
+        if self._async_session is not None and not self._async_session.closed:
+            await self._async_session.close()
+        self._async_session = None
+
     def warm_ping(self) -> bool:
-        """Прогрев TCP/TLS keep-alive окна сокета."""
         try:
             self._request("GET", "/fapi/v1/ping", signed=False)
             return True
@@ -145,7 +248,6 @@ class BinanceFuturesRestClient:
         end_time_ms: Optional[int] = None,
         limit: int = 100,
     ) -> List[List[Any]]:
-        """GET /fapi/v1/klines (для фонового расчёта ATR и исторического новостного бэктеста)."""
         params: Dict[str, Any] = {
             "symbol": symbol.upper().strip(),
             "interval": str(interval).strip(),
@@ -166,7 +268,6 @@ class BinanceFuturesRestClient:
         from_id: Optional[int] = None,
         limit: int = 1000,
     ) -> List[Dict[str, Any]]:
-        """GET /fapi/v1/aggTrades (реальные тиковые сделки Binance Futures для точного бэктеста)."""
         params: Dict[str, Any] = {
             "symbol": symbol.upper().strip(),
             "limit": min(1000, max(1, int(limit))),
@@ -204,16 +305,15 @@ class BinanceFuturesRestClient:
     def fetch_account_info(self) -> Dict[str, Any]:
         return self._request("GET", "/fapi/v2/account", signed=True)
 
-    def place_hedge_order(
-        self,
+    @staticmethod
+    def _build_hedge_order_params(
         symbol: str,
         side: str,
         position_side: SideType,
         order_type: OrderKind,
         qty_str: str,
-        limit_price_str: Optional[str] = None,
+        limit_price_str: Optional[str],
     ) -> Dict[str, Any]:
-        """Размещает ордер в HEDGE Mode: LIMIT+IOC (с price_cap) либо MARKET."""
         params: Dict[str, Any] = {
             "symbol": symbol.upper(),
             "side": side.upper(),
@@ -229,7 +329,32 @@ class BinanceFuturesRestClient:
             params["price"] = limit_price_str
         else:
             params["type"] = "MARKET"
+        return params
+
+    def place_hedge_order(
+        self,
+        symbol: str,
+        side: str,
+        position_side: SideType,
+        order_type: OrderKind,
+        qty_str: str,
+        limit_price_str: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params = self._build_hedge_order_params(symbol, side, position_side, order_type, qty_str, limit_price_str)
         return self._request("POST", "/fapi/v1/order", params=params, signed=True)
+
+    async def place_hedge_order_async(
+        self,
+        symbol: str,
+        side: str,
+        position_side: SideType,
+        order_type: OrderKind,
+        qty_str: str,
+        limit_price_str: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params = self._build_hedge_order_params(symbol, side, position_side, order_type, qty_str, limit_price_str)
+        data = await self._request_async("POST", "/fapi/v1/order", params=params, signed=True)
+        return data if isinstance(data, dict) else {}
 
     def place_hedge_market_order(self, symbol: str, side: str, position_side: SideType, qty: float) -> Dict[str, Any]:
         return self.place_hedge_order(

@@ -27,6 +27,17 @@ _CONTRAST_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Детектор рекапов УЖЕ случившегося движения цены (вход в такой заголовок = ловля дна/хая спустя часы!)
+_PRICE_RECAP_RE = re.compile(
+    r"(?:"
+    r"\b(?:fell|plunged|dropped|crashed|tumbled|sank|slid|slumped|surged|soared|jumped|rallied|gained|lost)\b"
+    r"[^.!?\n]{0,45}\b\d+(?:\.\d+)?%[^.!?\n]{0,45}\b(?:overnight|today|yesterday|earlier|past\s+\d+|last\s+\d+|24\s*h|this\s+week|so\s+far)\b"
+    r"|\b(?:extends\s+losses|extends\s+slide|extends\s+gains|recovers\s+after|rebounds\s+after|rebounds\s+from|trades\s+(?:down|up)\s+\d+%)\b"
+    r"|\b(?:down|up)\s+(?:over\s+|more\s+than\s+|>\s*)?\d+(?:\.\d+)?%\s+(?:overnight|today|in\s+24\s*h|in\s+the\s+past)\b"
+    r")",
+    re.IGNORECASE,
+)
+
 # Расширение базового словаря VADER финансовыми и корпоративными катализаторами
 _FINANCIAL_VADER_LEXICON: Dict[str, float] = {
     "reinstated": 2.7,
@@ -132,6 +143,8 @@ class LocalNlpAssessment:
     fuzzy_side: Optional[VerdictSide]
     fuzzy_score_ratio: float
     fuzzy_phrase: Optional[str]
+    is_price_recap: bool = False
+    price_recap_reason: Optional[str] = None
 
 
 class LocalFinancialNlpScorer:
@@ -197,6 +210,20 @@ class LocalFinancialNlpScorer:
 
         return False, None
 
+    def detect_price_recap(self, title: str, body: str = "") -> Tuple[bool, Optional[str]]:
+        """Отсекает рекапы уже случившегося движения цены ('plunged >50% overnight', 'extends losses' и т.п.)."""
+        clean_title = self._normalize_quotes(EventDeduplicator.strip_publisher_suffix(title or ""))
+        m = _PRICE_RECAP_RE.search(clean_title)
+        if m:
+            snippet = " ".join(m.group(0).split())[:48]
+            return True, f"price_recap:{snippet}"
+        if body and body.strip() and body.strip().lower() != clean_title.lower():
+            m_body = _PRICE_RECAP_RE.search(self._normalize_quotes(body[:260]))
+            if m_body:
+                snippet = " ".join(m_body.group(0).split())[:48]
+                return True, f"price_recap:{snippet}"
+        return False, None
+
     def score_sentiment(self, title: str, body: str = "") -> Tuple[float, bool]:
         if self._vader is None:
             return 0.0, False
@@ -230,17 +257,26 @@ class LocalFinancialNlpScorer:
             return None, 0.0, None
 
         norm_title = EventDeduplicator.normalize_text(title or "")
-        if not norm_title or len(norm_title.split()) < 3:
+        title_tokens = norm_title.split()
+        if not norm_title or len(title_tokens) < 3:
             return None, 0.0, None
 
         best_side: Optional[VerdictSide] = None
         best_score = 0.0
         best_phrase: Optional[str] = None
-        min_pct = self.fuzzy_threshold_ratio * 100.0
+        min_pct = max(92.0, self.fuzzy_threshold_ratio * 100.0)
 
         for phrase, side in self._fuzzy_phrases:
-            # partial_ratio на короткой многословной фразе ловит морфологические вариации без ложного шума
-            score_pct = float(_rf_fuzz.partial_ratio(phrase, norm_title))
+            phrase_tokens = phrase.split()
+            # Жёсткий барьер: каждое значимое слово фразы (len >= 4) должно реально совпасть (ratio >= 88%)
+            # Это полностью исключает баги вроде partial_ratio('crypto probe', 'crypto project') == 92%!
+            if not all(
+                any(float(_rf_fuzz.ratio(pt, tt)) >= 88.0 for tt in title_tokens)
+                for pt in phrase_tokens
+                if len(pt) >= 4
+            ):
+                continue
+            score_pct = float(_rf_fuzz.token_set_ratio(phrase, norm_title))
             if score_pct >= min_pct and score_pct > best_score:
                 best_score = score_pct
                 best_side = side
@@ -258,11 +294,12 @@ class LocalFinancialNlpScorer:
         compute_fuzzy: bool = False,
     ) -> LocalNlpAssessment:
         is_ed, ed_reason = self.detect_editorial(title, body, allow_question_filter=allow_question_filter)
+        is_recap, recap_reason = self.detect_price_recap(title, body)
         compound, contrast = self.score_sentiment(title, body)
         f_side: Optional[VerdictSide] = None
         f_score = 0.0
         f_phrase: Optional[str] = None
-        if compute_fuzzy and not is_ed:
+        if compute_fuzzy and not is_ed and not is_recap:
             f_side, f_score, f_phrase = self.match_fuzzy_catalyst(title)
         return LocalNlpAssessment(
             compound=compound,
@@ -272,4 +309,6 @@ class LocalFinancialNlpScorer:
             fuzzy_side=f_side,
             fuzzy_score_ratio=f_score,
             fuzzy_phrase=f_phrase,
+            is_price_recap=is_recap,
+            price_recap_reason=recap_reason,
         )

@@ -53,11 +53,11 @@ class TestNewsBacktest(unittest.TestCase):
         spec_mgr = SpecManager.from_cache_file(bot_dir / "CACHE" / "specifications.json")
 
         t0 = 1_764_000_000_000
-        ev_cnbc = NewsEvent("bt1", "google_news_rss", "CNBC", "Nvidia board reinstates Jensen Huang as CEO - CNBC", "", None, t0, t0 + 50)
+        ev_cnbc = NewsEvent("bt1", "google_news_rss", "CNBC", "Nvidia Jensen Huang reinstated as CEO by board - CNBC", "", None, t0, t0 + 50)
         # Перепечатка от Axios -> должна отсеяться на Level 1 (EventDeduplicator)
-        ev_axios_dup = NewsEvent("bt2", "google_news_rss", "Axios", "Nvidia Board Reinstates Jensen Huang as CEO - Axios", "", None, t0 + 30_000, t0 + 30_050)
-        # Вторая ДРУГАЯ новость по NVDA через 60с (< cooldown 120s) -> должна отсеяться на Level 2 (COOLDOWN)
-        ev_cd = NewsEvent("bt3", "google_news_rss", "Reuters", "Nvidia raises guidance for Blackwell chips", "", None, t0 + 60_000, t0 + 60_050)
+        ev_axios_dup = NewsEvent("bt2", "google_news_rss", "Axios", "Nvidia Jensen Huang Reinstated as CEO by Board - Axios", "", None, t0 + 30_000, t0 + 30_050)
+        # Вторая ДРУГАЯ сильная новость по NVDA через 60с (< cooldown 120s) -> должна отсеяться на Level 2 (COOLDOWN)
+        ev_cd = NewsEvent("bt3", "google_news_rss", "Reuters", "Nvidia beats estimates and raises guidance for Blackwell chips", "", None, t0 + 60_000, t0 + 60_050)
         # Третья новость спустя 1 час -> SHORT, но рынок пошёл против -> 2*ATR SL
         t_short = t0 + 3_600_000
         ev_short = NewsEvent("bt4", "google_news_rss", "Reuters", "US BIS imposes export ban on Nvidia China chips", "", None, t_short, t_short + 50)

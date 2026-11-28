@@ -223,26 +223,46 @@ class LiveAnalyticsManager:
                 st["max_drawdown_usd"] = round(dd_usd, 4)
         st["updated_ts_ms"] = int(time.time() * 1000)
 
+    _LEDGER_HEADER = [
+        "entry_utc", "exit_utc", "symbol", "side", "qty", "entry_price", "exit_price",
+        "move_pct", "hold_sec", "gross_pnl_usd", "fees_usd", "net_pnl_usd",
+        "exit_reason", "source_feed", "source_event_id", "hot_path_ms", "equity_after_usd", "headline",
+    ]
+
+    def _migrate_legacy_ledger_if_needed(self) -> None:
+        if not self.ledger_path.exists():
+            return
+        with self.ledger_path.open("r", encoding="utf-8", newline="") as fh:
+            rows = list(csv.reader(fh))
+        if not rows or rows[0] == self._LEDGER_HEADER:
+            return
+        if len(rows[0]) == 15 and rows[0][0] == "exit_utc":
+            migrated = [self._LEDGER_HEADER]
+            for r in rows[1:]:
+                if len(r) == 15:
+                    migrated.append(["", *r[:14], "", r[14], ""])
+            with self.ledger_path.open("w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerows(migrated)
+
     def _append_ledger_row(self, trade: ClosedTrade, move_pct: float, hold_sec: float, eq_after: float) -> None:
+        self._migrate_legacy_ledger_if_needed()
         write_header = not self.ledger_path.exists()
         with self.ledger_path.open("a", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh)
             if write_header:
-                w.writerow(
-                    [
-                        "exit_utc", "symbol", "side", "qty", "entry_price", "exit_price",
-                        "move_pct", "hold_sec", "gross_pnl_usd", "fees_usd", "net_pnl_usd",
-                        "exit_reason", "source_feed", "source_event_id", "equity_after_usd",
-                    ]
-                )
+                w.writerow(self._LEDGER_HEADER)
+            entry_iso = datetime.fromtimestamp(trade.entry_ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             exit_iso = datetime.fromtimestamp(trade.exit_ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            hot_s = f"{trade.hot_path_latency_ms:.1f}" if trade.hot_path_latency_ms is not None else ""
+            head_s = " ".join((trade.source_title or "").split())[:160]
             w.writerow(
                 [
-                    exit_iso, trade.symbol, trade.side, f"{trade.qty:.6g}",
+                    entry_iso, exit_iso, trade.symbol, trade.side, f"{trade.qty:.6g}",
                     f"{trade.entry_price:.6g}", f"{trade.exit_price:.6g}",
                     f"{move_pct:+.2f}", f"{hold_sec:.1f}",
                     f"{trade.gross_pnl_usd:+.4f}", f"{trade.fees_usd:.4f}", f"{trade.net_pnl_usd:+.4f}",
-                    trade.exit_reason, trade.source_feed or "", trade.source_event_id or "", f"{eq_after:.2f}",
+                    trade.exit_reason, trade.source_feed or "", trade.source_event_id or "",
+                    hot_s, f"{eq_after:.2f}", head_s,
                 ]
             )
 

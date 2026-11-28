@@ -44,6 +44,7 @@ def default_symbol_runtime(symbol: str, slot_id: str) -> Dict[str, Any]:
         "entry_fee_usd": None,
         "source_event_id": None,
         "source_feed": None,
+        "source_title": None,
         "last_updated_ts_ms": None,
     }
 
@@ -70,6 +71,7 @@ def position_to_runtime_dict(pos: OpenPosition, slot_id: str, now_ms: Optional[i
         "entry_fee_usd": float(pos.entry_fee_usd),
         "source_event_id": pos.source_event_id,
         "source_feed": pos.source_feed,
+        "source_title": pos.source_title,
         "last_updated_ts_ms": ts,
     }
 
@@ -160,6 +162,7 @@ class NewsRuntimeStateStore:
                         breakeven_locked=bool(data.get("breakeven_locked", False)),
                         peak_volume_usd=float(data["peak_volume_usd"]) if data.get("peak_volume_usd") is not None else 0.0,
                         entry_atr=float(data["entry_atr"]) if data.get("entry_atr") is not None else None,
+                        source_title=str(data["source_title"]) if data.get("source_title") is not None else None,
                     )
             except Exception as exc:
                 self.logger.warning(f"[{slot_id}] Corrupt runtime file {path.name} ({exc}); resetting")

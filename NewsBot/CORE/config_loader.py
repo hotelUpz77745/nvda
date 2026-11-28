@@ -35,6 +35,7 @@ class WatchlistEntityConfig:
     sec_cik: Optional[str]
     high_priority_terms: Tuple[str, ...]
     negation_terms: Tuple[str, ...]
+    exclude_terms: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,11 @@ class ClassifierConfig:
     local_nlp_conflict_threshold: float = 0.35
     local_nlp_rescue_threshold: float = 0.60
     local_nlp_fuzzy_threshold_ratio: float = 0.88
+    fast_api_keepalive_enabled: bool = True
+    fast_api_keepalive_interval_sec: float = 25.0
+    fast_api_idle_warmup_sec: float = 20.0
+    fast_api_enforce_entity_match: bool = True
+    fast_api_block_price_recap: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +107,14 @@ class MicrostructureGateConfig:
     max_same_direction_burst_entries: Optional[int] = None
     rss_story_cooldown_sec: Optional[float] = None
     rss_story_sources: Tuple[str, ...] = ()
+    sec_edgar_max_event_age_ms: int = 90000
+    in_position_llm_cooldown_sec: float = 300.0
+    opposite_flip_min_hold_sec: float = 300.0
+    post_entry_hard_cooldown_sec: float = 300.0
+    same_direction_story_cooldown_sec: Optional[float] = 1800.0
+    no_follow_cooldown_sec: Optional[float] = 3600.0
+    stop_loss_cooldown_sec: Optional[float] = 1800.0
+    neutral_trigger_echo_cooldown_sec: Optional[float] = 300.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +125,7 @@ class EntryExecutionConfig:
     ioc_slippage_cap_ratio: float
     exit_on_opposite_news: bool
     auto_ioc_above_notional_usd: Optional[float] = None
+    fsm_pending_timeout_sec: float = 15.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +317,7 @@ class StrictConfigLoader:
                 sec_cik=str(cik_raw).strip() if cik_raw is not None else None,
                 high_priority_terms=tuple(str(t).strip() for t in ent["high_priority_terms"] if str(t).strip()),
                 negation_terms=tuple(str(n).strip() for n in ent["negation_terms"] if str(n).strip()),
+                exclude_terms=tuple(str(x).strip() for x in ent["exclude_terms"] if str(x).strip()),
             )
 
         pf_raw = raw["prefilter"]
@@ -341,6 +357,11 @@ class StrictConfigLoader:
             local_nlp_conflict_threshold=float(cl_raw["local_nlp_conflict_threshold"]),
             local_nlp_rescue_threshold=float(cl_raw["local_nlp_rescue_threshold"]),
             local_nlp_fuzzy_threshold_ratio=float(cl_raw["local_nlp_fuzzy_threshold_ratio"]),
+            fast_api_keepalive_enabled=bool(cl_raw["fast_api_keepalive_enabled"]),
+            fast_api_keepalive_interval_sec=float(cl_raw["fast_api_keepalive_interval_sec"]),
+            fast_api_idle_warmup_sec=float(cl_raw["fast_api_idle_warmup_sec"]),
+            fast_api_enforce_entity_match=bool(cl_raw["fast_api_enforce_entity_match"]),
+            fast_api_block_price_recap=bool(cl_raw["fast_api_block_price_recap"]),
         )
 
         mg_raw = raw["microstructure_gate"]
@@ -349,6 +370,10 @@ class StrictConfigLoader:
         chase_15m = mg_raw["max_15m_chase_atr_multiplier"]
         max_burst = mg_raw["max_same_direction_burst_entries"]
         rss_story_cd = mg_raw["rss_story_cooldown_sec"]
+        same_dir_story_cd = mg_raw["same_direction_story_cooldown_sec"]
+        no_follow_cd = mg_raw["no_follow_cooldown_sec"]
+        stop_loss_cd = mg_raw["stop_loss_cooldown_sec"]
+        neutral_echo_cd = mg_raw["neutral_trigger_echo_cooldown_sec"]
         gate = MicrostructureGateConfig(
             max_event_age_ms=int(mg_raw["max_event_age_ms"]),
             max_quote_age_ms=int(mg_raw["max_quote_age_ms"]),
@@ -367,6 +392,14 @@ class StrictConfigLoader:
             max_same_direction_burst_entries=int(max_burst) if max_burst is not None else None,
             rss_story_cooldown_sec=float(rss_story_cd) if rss_story_cd is not None else None,
             rss_story_sources=tuple(str(s).strip().lower() for s in mg_raw["rss_story_sources"] if str(s).strip()),
+            sec_edgar_max_event_age_ms=int(mg_raw["sec_edgar_max_event_age_ms"]),
+            in_position_llm_cooldown_sec=float(mg_raw["in_position_llm_cooldown_sec"]),
+            opposite_flip_min_hold_sec=float(mg_raw["opposite_flip_min_hold_sec"]),
+            post_entry_hard_cooldown_sec=float(mg_raw["post_entry_hard_cooldown_sec"]),
+            same_direction_story_cooldown_sec=float(same_dir_story_cd) if same_dir_story_cd is not None else None,
+            no_follow_cooldown_sec=float(no_follow_cd) if no_follow_cd is not None else None,
+            stop_loss_cooldown_sec=float(stop_loss_cd) if stop_loss_cd is not None else None,
+            neutral_trigger_echo_cooldown_sec=float(neutral_echo_cd) if neutral_echo_cd is not None else None,
         )
 
         ee_raw = raw["entry_execution"]
@@ -379,6 +412,7 @@ class StrictConfigLoader:
             ioc_slippage_cap_ratio=float(ee_raw["ioc_slippage_cap_ratio"]),
             exit_on_opposite_news=bool(ee_raw["exit_on_opposite_news"]),
             auto_ioc_above_notional_usd=float(auto_ioc) if auto_ioc is not None else None,
+            fsm_pending_timeout_sec=float(ee_raw["fsm_pending_timeout_sec"]),
         )
 
         sl_raw = raw["stop_loss"]

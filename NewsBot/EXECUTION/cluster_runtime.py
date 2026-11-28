@@ -56,6 +56,7 @@ class NewsStrategySlot:
     stop_calc: AtrStopCalculator
     ws_order_client: Optional[BinanceFuturesWsOrderClient] = None
     position_stream: Optional[BinanceFuturesPositionStream] = None
+    rest_client: Optional[BinanceFuturesRestClient] = None
 
 
 class NewsClusterRuntime:
@@ -129,6 +130,7 @@ class NewsClusterRuntime:
             if slot.broker.has_open_position(sym):
                 if slot.broker.submit_close_market(sym, reason=reason):  # type: ignore[arg-type]
                     closed_positions += 1
+                    slot.orchestrator.fsm.sync_closed(sym, reason=reason)
             if sym in slot.passport.symbols:
                 new_syms = tuple(s for s in slot.passport.symbols if s != sym)
                 slot.passport = dataclasses.replace(slot.passport, symbols=new_syms)
@@ -180,7 +182,10 @@ class NewsClusterRuntime:
     def game_loop_step(self, now_ms: Optional[int] = None) -> None:
         ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
         for slot in self.slots:
-            slot.broker.check_virtual_triggers(now_ms=ts_ms)
+            pending_syms = slot.orchestrator.fsm.get_pending_symbols()
+            closed = slot.broker.check_virtual_triggers(now_ms=ts_ms, skip_symbols=pending_syms)
+            if closed:
+                slot.orchestrator.on_broker_closed_trades(closed, now_ms=ts_ms)
         if self.armor is not None:
             self.armor.on_game_loop_step(self.slots)
 
@@ -218,11 +223,20 @@ class NewsClusterRuntime:
                 )
             # 2. Ресторация из CFG/runtime/<slot>/<sym>.json + сверка с биржей Binance (с очисткой закрытых вручную!)
             await asyncio.to_thread(slot.broker.restore_and_sync, slot.passport.symbols)
+            slot.orchestrator.fsm.sync_from_broker_positions(slot.broker.get_all_open_positions())
             await slot.stop_calc.start_background_refresh(slot.passport.symbols)
+            # 3. Прогрев LLM TLS-сессии и подписанной POST-сессии Binance (/fapi/v1/order/test)
+            await slot.orchestrator.start()
+            if slot.rest_client is not None:
+                await slot.rest_client.start_post_warmup()
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.start()
             if slot.position_stream is not None:
                 await slot.position_stream.start()
+
+        # 4. Предварительный разовый прогрев кэша антиделистера строго ДО запуска главной торговой лупы и фидов!
+        if self.armor is not None:
+            await self.armor.delisting.warmup_once()
 
         tasks: List[asyncio.Task[None]] = [
             asyncio.create_task(
@@ -257,7 +271,10 @@ class NewsClusterRuntime:
         if self.tg_adapter is not None:
             await self.tg_adapter.aclose()
         for slot in self.slots:
+            await slot.orchestrator.stop()
             await slot.stop_calc.stop()
+            if slot.rest_client is not None:
+                await slot.rest_client.aclose()
             if slot.ws_order_client is not None:
                 await slot.ws_order_client.stop()
             if slot.position_stream is not None:
@@ -364,6 +381,7 @@ class NewsClusterRuntime:
 
             ws_client: Optional[BinanceFuturesWsOrderClient] = None
             pos_stream: Optional[BinanceFuturesPositionStream] = None
+            slot_rest_client: Optional[BinanceFuturesRestClient] = None
             if broker_factory is not None:
                 broker = broker_factory(
                     slot_id, passport, spec_manager, exit_mgr, runtime_store, analytics, app_cfg, _on_trade_alert
@@ -371,12 +389,12 @@ class NewsClusterRuntime:
                 if hasattr(broker, "volume_provider"):
                     broker.volume_provider = market_state.get_volume_notional_usd  # type: ignore[attr-defined]
             else:
-                rest_client = BinanceFuturesRestClient(bf_cfg, api_key_name, api_secret_name, transport=rest_transport)
+                slot_rest_client = BinanceFuturesRestClient(bf_cfg, api_key_name, api_secret_name, transport=rest_transport)
                 ws_client = BinanceFuturesWsOrderClient(bf_cfg, api_key_name, api_secret_name)
                 prod_broker = BinanceFuturesProdBroker(
                     cfg=bf_cfg,
                     spec_manager=spec_manager,
-                    rest_client=rest_client,
+                    rest_client=slot_rest_client,
                     ws_order_client=ws_client,
                     exit_manager=exit_mgr,
                     stop_calc=stop_calc,
@@ -418,8 +436,19 @@ class NewsClusterRuntime:
                 broker=broker,
                 telemetry_publisher=telemetry_pub,
             )
+            if isinstance(broker, BinanceFuturesProdBroker):
+                broker.on_position_sync = (
+                    lambda s, p, r, o=orch: (
+                        o.fsm.sync_closed(s, reason=r)
+                        if p is None
+                        else o.fsm.sync_from_broker_positions(o.broker.get_all_open_positions())
+                    )
+                )
             slots.append(
-                NewsStrategySlot(str(slot_id), api_key_name, passport, broker, orch, analytics, stop_calc, ws_client, pos_stream)
+                NewsStrategySlot(
+                    str(slot_id), api_key_name, passport, broker, orch, analytics, stop_calc,
+                    ws_client, pos_stream, slot_rest_client,
+                )
             )
 
         ms_cfg = app_cfg["market_stream"]
@@ -475,6 +504,9 @@ class NewsClusterRuntime:
             prices_fetcher=public_rest.get_prices_bulk,
             cms_client=BinanceCmsNewsClient(transport=rest_transport),
         )
+        # Привязываем lock-free чтение кэша антиделистера к каждому оркестратору
+        for slot in runtime.slots:
+            slot.orchestrator.delisting_lookup = runtime.armor.delisting.get_delisting_block
         if tg_enabled and tg_token:
             runtime.tg_receiver = NewsTelegramReceiver(
                 runtime=runtime,

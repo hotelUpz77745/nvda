@@ -1,10 +1,11 @@
 # Path: NewsPaper/CORE/paper_broker.py
-# Role: Бумажный брокер NewsPaper (исполнение по живому @bookTicker + slippage + IOC cap + ImpulseExitManager)
+# Role: Бумажный брокер NewsPaper (исполнение по живому @bookTicker + slippage + IOC cap + параллельный HEDGE-переворот)
 
 from __future__ import annotations
 
+import asyncio
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.models import (
@@ -25,7 +26,7 @@ class PaperExecutionBroker(ExecutionBroker):
     Реалистичный бумажный брокер для новостного скальпинга:
     - LONG входит по best_ask * (1 + slippage_rate), SHORT по best_bid * (1 - slippage_rate);
     - для LIMIT_IOC проверяет price_cap: если расчётный fill хуже limit_price -> ордер реалистично отклоняется;
-    - сопровождение позиции идентично боевому брокеру через общий ImpulseExitManager и NewsRuntimeStateStore.
+    - поддерживает параллельный HEDGE-переворот (asyncio.gather close || open) наравне с боевым брокером.
     """
 
     def __init__(
@@ -93,11 +94,35 @@ class PaperExecutionBroker(ExecutionBroker):
             return book.bid_price if side == "LONG" else book.ask_price
         return self.last_prices.get(sym, fallback)
 
-    def check_virtual_triggers(self, now_ms: Optional[int] = None) -> List[ClosedTrade]:
+    def _compute_entry_fill(self, plan: OrderPlan) -> Optional[float]:
+        sym_u = plan.symbol.upper()
+        book = self.last_books.get(sym_u)
+        if book is not None:
+            raw_px = book.ask_price if plan.side == "LONG" else book.bid_price
+        else:
+            raw_px = self.last_prices.get(sym_u, plan.entry_ref_price)
+        fill_px = raw_px * (1.0 + self.slippage_rate) if plan.side == "LONG" else raw_px * (1.0 - self.slippage_rate)
+        if plan.order_type == "LIMIT_IOC" and plan.limit_price is not None:
+            if (plan.side == "LONG" and fill_px > plan.limit_price) or (
+                plan.side == "SHORT" and fill_px < plan.limit_price
+            ):
+                self.logger.warning(
+                    f"[PAPER IOC REJECT] {sym_u} {plan.side} fill={fill_px:.6f} exceeds cap={plan.limit_price:.6f}"
+                )
+                return None
+        return fill_px
+
+    def check_virtual_triggers(
+        self,
+        now_ms: Optional[int] = None,
+        skip_symbols: Optional[Set[str]] = None,
+    ) -> List[ClosedTrade]:
         ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
         vol_win = self.exit_manager.cfg.impulse_exhaustion.volume_window_sec
         closed: List[ClosedTrade] = []
         for sym, pos in list(self.positions.items()):
+            if skip_symbols and sym in skip_symbols:
+                continue
             raw_px = self._exit_quote(sym, pos.side, pos.entry_price)
             if raw_px <= 0.0:
                 continue
@@ -148,36 +173,18 @@ class PaperExecutionBroker(ExecutionBroker):
         self._close_internal(sym_u, pos, exec_px, int(time.time() * 1000), reason)
         return True
 
-    async def submit_entry_order(self, plan: OrderPlan) -> bool:
+    async def submit_close_market_async(self, symbol: str, reason: ExitReasonType = "MANUAL_CLOSE") -> bool:
+        return self.submit_close_market(symbol, reason=reason)
+
+    def _open_leg_commit(self, plan: OrderPlan, fill_px: float) -> OpenPosition:
         sym_u = plan.symbol.upper()
-        if sym_u in self.positions or self.get_equity_usd() <= 0.0:
-            return False
-        book = self.last_books.get(sym_u)
-        if book is not None:
-            raw_px = book.ask_price if plan.side == "LONG" else book.bid_price
-        else:
-            raw_px = self.last_prices.get(sym_u, plan.entry_ref_price)
-
-        fill_px = raw_px * (1.0 + self.slippage_rate) if plan.side == "LONG" else raw_px * (1.0 - self.slippage_rate)
-
-        # Реалистичная проверка IOC price_cap
-        if plan.order_type == "LIMIT_IOC" and plan.limit_price is not None:
-            if (plan.side == "LONG" and fill_px > plan.limit_price) or (
-                plan.side == "SHORT" and fill_px < plan.limit_price
-            ):
-                self.logger.warning(
-                    f"[PAPER IOC REJECT] {sym_u} {plan.side} fill={fill_px:.6f} exceeds cap={plan.limit_price:.6f}"
-                )
-                return False
-
         notional = plan.qty * fill_px
         fee = notional * self.taker_fee_rate
         self.balance_usd -= fee
         deadline_ms = (
             plan.signal_ts_ms + int(plan.max_hold_sec * 1000.0) if plan.max_hold_sec is not None else None
         )
-
-        self.positions[sym_u] = OpenPosition(
+        pos = OpenPosition(
             symbol=sym_u,
             side=plan.side,
             qty=plan.qty,
@@ -195,21 +202,73 @@ class PaperExecutionBroker(ExecutionBroker):
             breakeven_locked=False,
             peak_volume_usd=0.0,
             entry_atr=plan.entry_atr,
+            source_title=plan.source_title,
         )
+        self.positions[sym_u] = pos
         self._persist_symbol(sym_u)
         if self.analytics is not None:
             self.analytics.update_open_positions(self.positions, self.last_prices, self.get_equity_usd())
             self.analytics.flush()
         if self.on_trade_event is not None:
+            head_line = f"\n📰 <code>{plan.source_title[:120]}</code>" if plan.source_title else ""
             self.on_trade_event(
                 f"📥 <b>[PAPER] OPEN {sym_u} {plan.side}</b> ({plan.order_type})\n"
                 f"Feed: <code>{plan.source_feed}</code> | Hot: <code>{plan.hot_path_latency_ms:.1f}ms</code>\n"
-                f"Qty: <code>{plan.qty}</code> @ <code>{fill_px:.6g}</code> (SL: <code>{plan.stop_loss}</code>)"
+                f"Qty: <code>{plan.qty}</code> @ <code>{fill_px:.6g}</code> (SL: <code>{plan.stop_loss}</code>){head_line}"
             )
+        t_log = f' title="{plan.source_title[:120]}"' if plan.source_title else ""
         self.logger.info(
-            f"[PAPER OPEN] {sym_u} {plan.side} qty={plan.qty} fill={fill_px:.6f} sl={plan.stop_loss}"
+            f"[PAPER OPEN] {sym_u} {plan.side} feed={plan.source_feed} qty={plan.qty} "
+            f"fill={fill_px:.6f} sl={plan.stop_loss} hot={plan.hot_path_latency_ms:.1f}ms{t_log}"
         )
+        return pos
+
+    async def submit_entry_order(self, plan: OrderPlan) -> bool:
+        sym_u = plan.symbol.upper()
+        if sym_u in self.positions or self.get_equity_usd() <= 0.0:
+            return False
+        fill_px = self._compute_entry_fill(plan)
+        if fill_px is None:
+            return False
+        self._open_leg_commit(plan, fill_px)
         return True
+
+    async def submit_parallel_hedge_flip(
+        self,
+        close_symbol: str,
+        close_side: SideType,
+        open_plan: OrderPlan,
+        close_reason: ExitReasonType = "OPPOSITE_NEWS",
+    ) -> Tuple[bool, bool]:
+        """Параллельный бумажный HEDGE-переворот (зеркало боевого asyncio.gather close || open)."""
+        sym_u = close_symbol.upper()
+        old_pos = self.positions.get(sym_u)
+        if old_pos is None or old_pos.side != close_side:
+            opened = await self.submit_entry_order(open_plan)
+            return False, opened
+
+        async def _eval_close() -> float:
+            raw_px = self._exit_quote(sym_u, old_pos.side, old_pos.entry_price)
+            return raw_px * (1.0 - self.slippage_rate) if old_pos.side == "LONG" else raw_px * (1.0 + self.slippage_rate)
+
+        async def _eval_open() -> Optional[float]:
+            if self.get_equity_usd() <= 0.0:
+                return None
+            return self._compute_entry_fill(open_plan)
+
+        close_px, open_fill_px = await asyncio.gather(_eval_close(), _eval_open())
+        ts_ms = int(time.time() * 1000)
+
+        self._close_internal(sym_u, old_pos, close_px, ts_ms, close_reason, remove_from_map=(open_fill_px is None))
+        if open_fill_px is None:
+            return True, False
+
+        self._open_leg_commit(open_plan, open_fill_px)
+        self.logger.info(
+            f"[PAPER HEDGE FLIP] {sym_u} {old_pos.side} -> {open_plan.side} "
+            f"close_px={close_px:.6f} open_px={open_fill_px:.6f}"
+        )
+        return True, True
 
     def _close_internal(
         self,
@@ -218,14 +277,17 @@ class PaperExecutionBroker(ExecutionBroker):
         exit_px: float,
         exit_ts_ms: int,
         reason: ExitReasonType,
+        remove_from_map: bool = True,
     ) -> ClosedTrade:
-        del self.positions[symbol]
+        if remove_from_map and self.positions.get(symbol) is pos:
+            del self.positions[symbol]
         gross = ((exit_px - pos.entry_price) * pos.qty) if pos.side == "LONG" else ((pos.entry_price - exit_px) * pos.qty)
         exit_fee = (exit_px * pos.qty) * self.taker_fee_rate
         self.balance_usd += gross - exit_fee
         total_fees = pos.entry_fee_usd + exit_fee
         net_pnl = gross - total_fees
-        self._persist_symbol(symbol)
+        if remove_from_map:
+            self._persist_symbol(symbol)
 
         trade = ClosedTrade(
             symbol=symbol,
@@ -243,6 +305,7 @@ class PaperExecutionBroker(ExecutionBroker):
             exit_reason=reason,
             source_event_id=pos.source_event_id,
             source_feed=pos.source_feed,
+            source_title=pos.source_title,
         )
         if self.analytics is not None:
             self.analytics.record_closed_trade(trade, self.get_equity_usd())

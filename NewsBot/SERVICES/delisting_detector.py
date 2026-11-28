@@ -8,7 +8,8 @@ import contextlib
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Set
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set
 
 from NewsBot.c_log import UnifiedLogger
 
@@ -93,6 +94,31 @@ class NewsDelistingDetector:
         self._closed: Set[str] = set()
         self._parsed_article_codes: Set[str] = set()
         self._news_delisted_symbols: Set[str] = set()
+        self._blocked_snapshot: Mapping[str, DelistingSignal] = MappingProxyType({})
+        self._last_check_ts: Optional[float] = None
+
+    def get_delisting_block(self, symbol: str) -> Optional[DelistingSignal]:
+        """Атомарное lock-free чтение кэша антиделистера (< 0.001 мс, 0 локов, 0 I/O)."""
+        return self._blocked_snapshot.get(symbol.upper().strip())
+
+    def get_blocked_symbols_snapshot(self) -> Mapping[str, DelistingSignal]:
+        """Возвращает иммутабельный снимок всех монет под риском делистинга."""
+        return self._blocked_snapshot
+
+    async def warmup_once(self, timeout_sec: float = 12.0) -> Mapping[str, DelistingSignal]:
+        """Первичный разовый прогрев кэша антиделистера строго ДО запуска главной торговой лупы и фидов."""
+        if not self.cfg.enabled:
+            return self._blocked_snapshot
+        try:
+            await asyncio.wait_for(self.check_once(), timeout=timeout_sec)
+            blocked = sorted(self._blocked_snapshot.keys())
+            pool_cnt = len(self.runtime.get_active_pool_symbols())
+            self.logger.info(
+                f"[WARMUP] Delisting cache ready: blocked={len(blocked)}/{pool_cnt} symbols={blocked}"
+            )
+        except Exception as exc:
+            self.logger.warning(f"[WARMUP] Delisting initial check incomplete ({type(exc).__name__}: {exc})")
+        return self._blocked_snapshot
 
     def _fmt_eta(self, sec: Optional[float]) -> str:
         if sec is None:
@@ -210,6 +236,16 @@ class NewsDelistingDetector:
         actions: Dict[str, str] = {}
         signals = await self._collect_signals()
         now_sec = self._now_fn()
+
+        # Copy-on-Write: собираем новый словарь всех рисковых монет и выполняем 1 атомарную замену ссылки
+        next_blocked: Dict[str, DelistingSignal] = dict(self._blocked_snapshot)
+        for sym, sig in signals.items():
+            next_blocked[sym.upper().strip()] = sig
+        for sym in self._closed:
+            next_blocked.setdefault(sym, DelistingSignal(sym, "DELIST_CLOSED", "", now_sec))
+        self._blocked_snapshot = MappingProxyType(next_blocked)
+        self._last_check_ts = now_sec
+
         for sym, sig in signals.items():
             if sig.reason == "NEWS_DELIST":
                 if await self._escalate(sig, None):

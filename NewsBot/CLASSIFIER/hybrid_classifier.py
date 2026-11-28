@@ -41,7 +41,7 @@ class HybridNewsClassifier(BaseNewsClassifier):
     def _should_escalate_to_ai(self, fast_verdict: ClassificationVerdict) -> bool:
         if self.fallback_classifier is None:
             return False
-        if fast_verdict.is_rumor:
+        if fast_verdict.is_rumor or fast_verdict.is_price_recap:
             return False
         if fast_verdict.side == "NEUTRAL":
             return True
@@ -50,6 +50,11 @@ class HybridNewsClassifier(BaseNewsClassifier):
         if "inverted:" in fast_verdict.reason or "mixed" in fast_verdict.reason:
             return True
         return False
+
+    async def start_warmup(self) -> None:
+        await self.fast_classifier.start_warmup()
+        if self.fallback_classifier is not None:
+            await self.fallback_classifier.start_warmup()
 
     async def classify(self, match: PrefilterMatch, symbol: str) -> ClassificationVerdict:
         fast_v = await self.fast_classifier.classify(match, symbol)

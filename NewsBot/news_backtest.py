@@ -254,6 +254,7 @@ class NewsInterpreterBacktester:
                 exit_ts = ts
                 exit_px = px * (1.0 - self.slippage_rate) if side == "LONG" else px * (1.0 + self.slippage_rate)
                 exit_reason = trig
+                gate.record_exit(symbol, side, trig, now_ms=exit_ts)
 
         if px_5m is None:
             px_5m = ticks[-1][1]
@@ -341,7 +342,9 @@ class NewsInterpreterBacktester:
             if res is not None:
                 results.append(res)
             elif skip_reason:
-                if skip_reason.startswith(("COOLDOWN", "RSS_STORY_COOLDOWN")):
+                if skip_reason.startswith(
+                    ("COOLDOWN", "RSS_STORY_COOLDOWN", "NO_FOLLOW_COOLDOWN", "STOP_LOSS_COOLDOWN", "SAME_DIR_STORY_COOLDOWN")
+                ):
                     blocked_cd += 1
                 elif skip_reason.startswith("CORR_BURST"):
                     blocked_burst += 1
@@ -411,6 +414,7 @@ class NewsInterpreterBacktester:
                 f"[HYBRID_STATS] fast_path_hits={self.classifier.fast_path_hits} | "
                 f"ai_escalations={self.classifier.ai_escalations}"
             )
+        await self.classifier.aclose()
         return summary
 
 

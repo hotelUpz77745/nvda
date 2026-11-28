@@ -65,7 +65,8 @@
         "parody",
         "satire",
         "false"
-      ]
+      ],
+      "exclude_terms": []
     },
     "TSLAUSDT": {
       "aliases": [
@@ -96,7 +97,8 @@
         "fake",
         "parody",
         "satire"
-      ]
+      ],
+      "exclude_terms": []
     },
     "TRUMPUSDT": {
       "aliases": [
@@ -127,7 +129,63 @@
         "rumor",
         "unconfirmed",
         "denies"
+      ],
+      "exclude_terms": [
+        "WLFI",
+        "World Liberty",
+        "USD1",
+        "MELANIA",
+        "DJT",
+        "Trump Media",
+        "TMTG"
       ]
+    },
+    "WLFIUSDT": {
+      "aliases": [
+        "WLFI",
+        "",
+        "World Liberty",
+        "World Liberty Financial",
+        "USD1",
+        ""
+      ],
+      "sec_cik": null,
+      "high_priority_terms": [
+        "depeg",
+        "depegged",
+        "depegs",
+        "hack",
+        "hacked",
+        "exploit",
+        "breach",
+        "freeze",
+        "frozen",
+        "unlock",
+        "delisting",
+        "delisted",
+        "listing",
+        "listed",
+        "SEC",
+        "Binance",
+        "Coinbase",
+        "partnership",
+        "burn",
+        "mint",
+        "insolvent",
+        "lawsuit",
+        "investigation",
+        "probe"
+      ],
+      "negation_terms": [
+        "rumor",
+        "unconfirmed",
+        "denies",
+        "denied",
+        "fake",
+        "parody",
+        "satire"
+      ],
+      "exclude_terms": []
     },
     "BTCUSDT": {
       "aliases": [
@@ -160,7 +218,8 @@
         "fake",
         "parody",
         "denies"
-      ]
+      ],
+      "exclude_terms": []
     },
     "DOGEUSDT": {
       "aliases": [
@@ -184,6 +243,11 @@
         "parody",
         "satire",
         "denies"
+      ],
+      "exclude_terms": [
+        "Department of Government Efficiency",
+        "federal spending",
+        "Pentagon"
       ]
     },
     "MSTRUSDT": {
@@ -211,7 +275,8 @@
         "fake",
         "parody",
         "denies"
-      ]
+      ],
+      "exclude_terms": []
     },
     "COINUSDT": {
       "aliases": [
@@ -240,7 +305,8 @@
         "fake",
         "parody",
         "denies"
-      ]
+      ],
+      "exclude_terms": []
     }
   },
   "prefilter": {
@@ -280,10 +346,10 @@
     "_desc_hybrid_fallback_engine": "Резервный ИИ-движок для engine='hybrid' на неоднозначных заголовках ('fast_api' | 'onnx_encoder' | 'slm_logit')",
     "hybrid_fast_min_confidence_ratio": 0.88,
     "_desc_hybrid_fast_min_confidence_ratio": "Порог уверенности rule_lexicon для мгновенного ответа без вызова ИИ в режиме 'hybrid' (0.88 = 88%)",
-    "min_confidence_ratio": 0.72,
-    "_desc_min_confidence_ratio": "Минимальная уверенность классификатора как доля от 1 (0.72 = 72%)",
-    "min_impact_score": 7,
-    "_desc_min_impact_score": "Минимальный балл значимости события от 1 до 10 (7 = сильный катализатор)",
+    "min_confidence_ratio": 0.8,
+    "_desc_min_confidence_ratio": "Минимальная уверенность классификатора как доля от 1 (0.80 = 80%)",
+    "min_impact_score": 8,
+    "_desc_min_impact_score": "Минимальный балл значимости события от 1 до 10 (8 = только сильный свежий катализатор)",
     "block_if_rumor": true,
     "_desc_block_if_rumor": "true = блокировать события с флагом is_rumor=true",
     "bullish_terms": [
@@ -457,7 +523,17 @@
     "local_nlp_rescue_threshold": 0.6,
     "_desc_local_nlp_rescue_threshold": "Порог сильного финансового VADER (0.60) для вытягивания нестандартных breaking-формулировок при 0 совпадениях словаря",
     "local_nlp_fuzzy_threshold_ratio": 0.88,
-    "_desc_local_nlp_fuzzy_threshold_ratio": "Порог RapidFuzz partial_ratio как доля от 1 (0.88 = 88%) для мягкого матчинга многословных катализаторов"
+    "_desc_local_nlp_fuzzy_threshold_ratio": "Порог RapidFuzz partial_ratio как доля от 1 (0.88 = 88%) для мягкого матчинга многословных катализаторов",
+    "fast_api_keepalive_enabled": true,
+    "_desc_fast_api_keepalive_enabled": "true = фоновый прогрев TCP/TLS сессии Groq (GET /models при простое, 0 токенов)",
+    "fast_api_keepalive_interval_sec": 25.0,
+    "_desc_fast_api_keepalive_interval_sec": "Период проверки простоя LLM-сессии в секундах (25.0)",
+    "fast_api_idle_warmup_sec": 20.0,
+    "_desc_fast_api_idle_warmup_sec": "Порог простоя LLM-сессии до отправки keep-alive пинга в секундах (20.0)",
+    "fast_api_enforce_entity_match": true,
+    "_desc_fast_api_enforce_entity_match": "true = жёсткий программный сброс в NEUTRAL при entity_match=false от LLM",
+    "fast_api_block_price_recap": true,
+    "_desc_fast_api_block_price_recap": "true = жёсткий программный сброс в NEUTRAL при is_price_recap=true от LLM"
   },
   "microstructure_gate": {
     "max_event_age_ms": 30000,
@@ -497,7 +573,23 @@
       "rss",
       "news_rss"
     ],
-    "_desc_rss_story_sources": "Список медленных RSS-источников, для которых действует длинный Story-Cooldown (breaking WS и SEC 8-K не затрагиваются)"
+    "_desc_rss_story_sources": "Список медленных RSS-источников, для которых действует длинный Story-Cooldown (breaking WS и SEC 8-K не затрагиваются)",
+    "sec_edgar_max_event_age_ms": 90000,
+    "_desc_sec_edgar_max_event_age_ms": "Максимальный возраст официального SEC Form 8-K в мс (90000 = 90с с учётом лага публикации Atom XML)",
+    "in_position_llm_cooldown_sec": 300.0,
+    "_desc_in_position_llm_cooldown_sec": "Щит открытой позиции ДО LLM в секундах (300.0 = 5 мин): отбрасывает дубли текущей новости без расхода токенов",
+    "opposite_flip_min_hold_sec": 300.0,
+    "_desc_opposite_flip_min_hold_sec": "Минимальный возраст открытой позиции до разрешения HEDGE-переворота на антиновости в секундах (300.0 = 5 мин; SEC 8-K обходит)",
+    "post_entry_hard_cooldown_sec": 300.0,
+    "_desc_post_entry_hard_cooldown_sec": "Жёсткий щит ДО LLM от времени входа в секундах (300.0 = 5 мин; действует даже после быстрого SL/TP/NFT закрытия)",
+    "same_direction_story_cooldown_sec": 1800.0,
+    "_desc_same_direction_story_cooldown_sec": "Кросс-фидовый кулдаун в ту же сторону (symbol, side) после любого входа в секундах (1800.0 = 30 мин; SEC 8-K обходит)",
+    "no_follow_cooldown_sec": 3600.0,
+    "_desc_no_follow_cooldown_sec": "Кулдаун по (symbol, side) после выхода NO_FOLLOW_THROUGH в секундах (3600.0 = 60 мин; рынок проигнорировал историю)",
+    "stop_loss_cooldown_sec": 1800.0,
+    "_desc_stop_loss_cooldown_sec": "Кулдаун по (symbol, side) после выхода по STOP_LOSS в секундах (1800.0 = 30 мин; защита от повторного входа)",
+    "neutral_trigger_echo_cooldown_sec": 300.0,
+    "_desc_neutral_trigger_echo_cooldown_sec": "Эхо-щит ДО LLM по (symbol, trigger_term) после вердикта NEUTRAL в секундах (300.0 = 5 мин; другой триггер проходит сразу)"
   },
   "entry_execution": {
     "order_type": "MARKET",
@@ -507,7 +599,9 @@
     "ioc_slippage_cap_ratio": 0.008,
     "_desc_ioc_slippage_cap_ratio": "Буфер проскальзывания для order_type='LIMIT_IOC' как доля от 1 (0.008 = 0.80%)",
     "exit_on_opposite_news": true,
-    "_desc_exit_on_opposite_news": "true = закрывать открытую позицию при противоположном подтверждённом новостном вердикте"
+    "_desc_exit_on_opposite_news": "true = закрывать открытую позицию при противоположном подтверждённом новостном вердикте",
+    "fsm_pending_timeout_sec": 15.0,
+    "_desc_fsm_pending_timeout_sec": "Watchdog-таймаут зависания состояния PENDING_OPEN/PENDING_CLOSE/REVERSING в Position FSM в секундах (15.0)"
   },
   "stop_loss": {
     "mode": "atr",

@@ -73,6 +73,8 @@ class ClassificationVerdict:
     engine: str
     classify_ts_ms: int
     reason: str
+    is_price_recap: bool = False
+    entity_match: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +168,7 @@ class OrderPlan:
     source_feed: str
     hot_path_latency_ms: float
     entry_atr: Optional[float] = None
+    source_title: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +192,7 @@ class OpenPosition:
     breakeven_locked: bool = False
     peak_volume_usd: float = 0.0
     entry_atr: Optional[float] = None
+    source_title: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +215,7 @@ class ClosedTrade:
     source_event_id: Optional[str] = None
     source_feed: Optional[str] = None
     hot_path_latency_ms: Optional[float] = None
+    source_title: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -88,6 +88,7 @@ class SecEdgarFeed(BaseNewsFeed):
         self.logger = UnifiedLogger("SecEdgarFeed")
         self._session: Optional[aiohttp.ClientSession] = None
         self._seen_entry_ids: Set[str] = set()
+        self._consecutive_poll_errors: int = 0
 
     def parse_atom_xml(self, xml_text: str, recv_ts_ms: Optional[int] = None) -> List[NewsEvent]:
         """Разбирает SEC EDGAR Atom XML в список NewsEvent с извлечёнными 8-K Item кодами."""
@@ -204,6 +205,11 @@ class SecEdgarFeed(BaseNewsFeed):
                             continue
                         xml_text = await resp.text()
                 self._connected = True
+                if self._consecutive_poll_errors > 0:
+                    self.logger.info(
+                        f"[SEC_EDGAR] Recovered after {self._consecutive_poll_errors} consecutive poll errors"
+                    )
+                    self._consecutive_poll_errors = 0
                 events = self.parse_atom_xml(xml_text)
                 for ev in events:
                     if ev.event_id in self._seen_entry_ids:
@@ -219,7 +225,16 @@ class SecEdgarFeed(BaseNewsFeed):
                 break
             except Exception as exc:
                 self._connected = False
-                self.logger.warning(f"[SEC_EDGAR] Poll error: {exc}")
+                self._consecutive_poll_errors += 1
+                err_desc = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                if self._consecutive_poll_errors in (1, 5) or (self._consecutive_poll_errors % 10 == 0):
+                    self.logger.warning(
+                        f"[SEC_EDGAR] Poll error (#{self._consecutive_poll_errors}): {err_desc}"
+                    )
+                else:
+                    self.logger.debug(
+                        f"[SEC_EDGAR] Poll error (#{self._consecutive_poll_errors}): {err_desc}"
+                    )
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.sleep(self.cfg.poll_interval_sec)
 

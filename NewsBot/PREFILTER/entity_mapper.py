@@ -39,6 +39,7 @@ class EntityWatchlistMapper:
         self._alias_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
         self._trigger_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
         self._negation_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
+        self._exclude_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
         self._hard_phrase_auto: FastAhoCorasick[SideType] = FastAhoCorasick(whole_words_only=True)
 
         self._compile_automatons()
@@ -51,6 +52,8 @@ class EntityWatchlistMapper:
                 self._trigger_auto.add_pattern(term, sym)
             for neg in ent.negation_terms:
                 self._negation_auto.add_pattern(neg, sym)
+            for exc in ent.exclude_terms:
+                self._exclude_auto.add_pattern(exc, sym)
 
         for phrase in self.cfg.hard_long_phrases:
             self._hard_phrase_auto.add_pattern(phrase, "LONG")
@@ -60,6 +63,7 @@ class EntityWatchlistMapper:
         self._alias_auto.build()
         self._trigger_auto.build()
         self._negation_auto.build()
+        self._exclude_auto.build()
         self._hard_phrase_auto.build()
 
     @staticmethod
@@ -97,13 +101,19 @@ class EntityWatchlistMapper:
         alias_hits = list(self._alias_auto.iter_matches(text))
         trigger_hits = list(self._trigger_auto.iter_matches(text))
         neg_hits = list(self._negation_auto.iter_matches(text))
+        excluded_syms: Set[str] = {h.payload for h in self._exclude_auto.iter_matches(text)}
 
         # Сбор кандидатов по алиасам и по явно переданным raw_symbols из источника (напр. CIK SEC EDGAR)
         alias_by_sym: Dict[str, List[PatternHit[str]]] = {}
         for h in alias_hits:
-            alias_by_sym.setdefault(h.payload, []).append(h)
+            if h.payload not in excluded_syms:
+                alias_by_sym.setdefault(h.payload, []).append(h)
 
-        raw_sym_set = {s.upper().strip() for s in event.raw_symbols if s.upper().strip() in self.allowed_symbols}
+        raw_sym_set = {
+            s.upper().strip()
+            for s in event.raw_symbols
+            if s.upper().strip() in self.allowed_symbols and s.upper().strip() not in excluded_syms
+        }
         candidate_syms: List[str] = list(dict.fromkeys(list(alias_by_sym.keys()) + sorted(raw_sym_set)))
         if not candidate_syms:
             return None

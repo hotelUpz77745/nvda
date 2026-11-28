@@ -140,19 +140,26 @@ python -m unittest discover -s tests -v
      - `rss_poller` (`NewsBot/INGESTION/rss_poller_feed.py` — 7 живых RSS с `ETag/304`).
   5. **Telegram-панель управления (`NewsBot/TG/router.py`):** 100% паритет с CLAVA (`▶️ Start`, `ℹ️ Status`, `⏸️ Stop`, `📊 Analytics` с CSV/TXT/Refresh/per_feed, `📜 Logs` с tail/ZIP/backup).
 
+### ADR-009: Position FSM (`in_pending_position`/`in_position`), Параллельный HEDGE-переворот, 6-слойные Pre-LLM кулдауны, Атомарный Антиделистер, Прогретые POST-сессии и `WLFIUSDT`
+- **Проблемы, выявленные разбором первых 20ч лайв-прогона `NewsPaper` в Токио (`6/6` убытков `-\$13.70`):**
+  1. Все 6 сделок были одной и той же перепечаткой ночного падения **World Liberty Financial (`WLFI`/`\$USD1`, `-53%`)**, которую Tier-0 пробросил в `TRUMPUSDT`, а LLM оценил как свежий шорт по `TRUMPUSDT` (`"Token plunged >50% overnight"`).
+  2. Повторы мёртвой новости между 5 фидами не резались после выхода `NO_FOLLOW_THROUGH`; в `RapidFuzz` `partial_ratio("crypto probe", "...crypto project...") = 0.92` давал ложное совпадение.
+  3. Не было строгого Position FSM (`in_pending_position`/`in_position`), параллельного HEDGE-переворота на антиновости, lock-free проверки кэша антиделистера перед сигналом, прогрева POST-сессий (Binance / Groq) и детального логирования этапов пайплайна; `SecEdgarFeed` спамил пустым `Poll error: ` при `TimeoutError`.
+- **Решение:**
+  1. **Вочлист `7` монет (`+WLFIUSDT`) + изоляция `exclude_terms`:** добавлен `WLFIUSDT` в `app.json` (PROD + PAPER), все 5 паспортов и `specifications.json`; `TRUMPUSDT.exclude_terms = ["WLFI", "World Liberty", "USD1", "MELANIA", "DJT", "Trump Media", "TMTG"]` полностью исключает кросс-маппинг.
+  2. **Атомарный lock-free кэш Антиделистера (`NewsDelistingDetector`):** первичный разовый прогрев `warmup_once()` строго ДО запуска торговой лупы и фидов + Copy-on-Write замена `MappingProxyType`; O(1) проверка без локов ДО LLM и ДО ордера.
+  3. **Position FSM (`NewsBot/CORE/position_fsm.py`) + Параллельный HEDGE-переворот:** состояния `FLAT -> PENDING_OPEN -> IN_POSITION -> REVERSING -> FLAT`, явные флаги `in_pending_position` и `in_position`, атомарный подсчёт слотов `sum(in_position or in_pending_position)`, пер-символьный `asyncio.Lock` строго на `<5 мкс` без сетевого I/O (0 дедлоков) + watchdog `fsm_pending_timeout_sec = 15s`. В `BinanceFuturesProdBroker` и `PaperExecutionBroker` реализован `submit_parallel_hedge_flip` (`asyncio.gather` close old || open new); сверка позиций вынесена в SRP `NewsBot/EXECUTION/broker_sync.py` (`binance_broker.py` сокращён с `569` до `356` строк).
+  4. **6-слойная матрица свежести и кулдаунов (вся параметризация в паспортах):** свежесть ДО LLM (`30s` breaking / `90s` SEC 8-K), щит открытой позиции и быстрого закрытия ДО LLM (`in_position_llm_cooldown_sec = 300s`, `post_entry_hard_cooldown_sec = 300s`, `opposite_flip_min_hold_sec = 300s`), эхо-щит шумных `NEUTRAL`-тем по `(symbol, trigger_term)` ДО LLM (`300s`), кросс-фидовые кулдауны `same_direction_story = 30м`, `stop_loss = 30м`, `no_follow = 60м` (`SEC 8-K` обходит).
+  5. **Официальный прогрев POST-сессий:** `API/BINANCE/rest_warmup.py` (`POST /fapi/v1/order/test`, `HTTP 200 {}`, `0` ордеров, `aiohttp` IPv4 + `TCP_NODELAY`, включается только при реальных ключах) + перевод `FastApiLlmClassifier` (Groq) на постоянную async `aiohttp`-сессию с фоновым `GET /models` прогревом (`0` токенов) и программными барьерами `is_price_recap` / `entity_match`; в `impulse_prod_ai_v1.json` оставлен `"engine": "hybrid"` (`min_confidence_ratio: 0.80`, `min_impact_score: 8`) с опцией 1-строчного переключения на чистый `"fast_api"`.
+  6. **Хирургическое неспамное логирование + CSV + SEC fix:** `[PIPE_T0]`, `[PIPE_GUARD]`, `[PIPE_T1]`, `[PIPE_GATE]`, `[FSM]`, `[FSM_SKIP]`, `[HEDGE_FLIP]` с точным UTC до мс, источником (`feed` + `author`), `title` и `body`; CSV-леджер расширен колонками `entry_utc`, `hot_path_ms`, `headline` с авто-миграцией старого 15-колоночного файла; в `SecEdgarFeed` добавлен `{type(exc).__name__}`, антиспам подряд идущих таймаутов и `poll=5s / timeout=15s`.
+
 ---
 
-## Текущий статус прогресса разработки (`2026-11-28`)
+## Текущий статус прогресса разработки (`2026-11-29`)
 
-- **Архитектура и качество кода:** `101` Python-файл, аудит протокола `bad=[]` (`max=binance_broker.py`, `569` строк), юнит-тесты **`50/50 OK`**.
-- **Бумажный контур (`NewsPaper`):** **ЗАДЕПЛОЕН И РАБОТАЕТ В ТОКИО** (`103.27.132.132`, `/opt/nvda`, `news_paper.service`, паспорт `impulse_prod_ai_v1.json`, `risk_parity_atr` = `\$25` риск/сделка, сайз `\$20–\$2,000`, `auto_start=true`). Все **5/5 фидов онлайн**:
-  - `tree_news` (authenticated),
-  - `synoptic` (7/7 стримов: Truth Social, White House, Tariffs, Crypto, CPI/PPI/NFP, New Listings, PACER),
-  - `telegram_stream` (8/8 breaking-каналов по MTProto PUSH),
-  - `sec_edgar` (40 свежих 8-K),
-  - `rss_poller` (7/7 лент, 105 seeded),
-  - IPC `MASTER` `20ms` (`6/6` тикеров, ATR прогрет), TG-бот `@nvda_forecast_bot` онлайн.
-- **Следующий этап (после 3–7 дней живого прогона `NewsPaper`):**
-  1. Разобрать живые логи, `trades_ledger_news_impulse_paper.csv` и статистику срабатываний `Hybrid AI` (`fast` vs `ai`) и `per_feed`.
-  2. При чистых результатах — добавить в `.env` боевые `BINANCE_API_KEY` / `BINANCE_API_SECRET` (включить Hedge Mode + плечо `5x–10x` на Binance Futures) и отдельный `TG_TOKEN_PROD`, прогнать `python NewsBot/main.py --check` и поднять `news_bot.service` на малом стартовом сайзе (`fixed \$20`), затем перевести на `risk_parity_atr`.
+- **Архитектура и качество кода:** `107` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]` (`max=demo_news_parser.py`, `553` строки; `binance_broker.py` сокращён до `356` строк), юнит-тесты **`63/63 OK`**, живой `news_backtest --mode stress` (`engine=hybrid`): **`\$1,000 → \$1,320.71` (`+32.07%`, DirAcc `100%`, WR `85.7%`, PF `93.31`, MaxDD `0.35%`)**, регрессия Groq на реальных WLFI-кейсах `3/3 PASS`.
+- **Бумажный контур (`NewsPaper`):** готов к передеплою v4.1 в Токио (`7` монет `+WLFIUSDT`, Position FSM, 6-слойные Pre-LLM кулдауны, атомарный антиделистер, прогрев Groq TLS, полные структурированные логи).
+- **Следующий этап:**
+  1. Залить обновление v4.1 на Токио VPS и перезапустить `news_paper.service` для чистого 3–7 дневного прогона на `7` монетах.
+  2. По итогам чистого прогона на бумаге — добавить боевые ключи Binance Futures (Hedge Mode + `5x–10x`) и `TG_TOKEN_PROD` в `.env`, прогнать `python NewsBot/main.py --check` и поднять `news_bot.service`.
   3. *(При одновременном запуске `NewsBot` + `NewsPaper` на одном сервере — отключить `telegram_stream` в одном из них или завести 2-ю Telethon `.session`, чтобы избежать SQLite-блокировки.)*

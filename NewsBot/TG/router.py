@@ -93,8 +93,9 @@ class NewsTelegramRouter:
             )
             lines.append(
                 f"HotPath: seen=<code>{st['events_seen']}</code> → T0=<code>{st['tier0_passed']}</code> "
-                f"→ T1=<code>{st['tier1_signals']}</code> → blocked=<code>{st['gate_blocked']}</code> "
-                f"→ filled=<code>{st['orders_filled']}</code>"
+                f"→ guard=<code>{st.get('pre_llm_dropped', 0)}</code> → T1=<code>{st['tier1_signals']}</code> "
+                f"→ blocked=<code>{st['gate_blocked']}</code> → filled=<code>{st['orders_filled']}</code> "
+                f"(flips=<code>{st.get('hedge_flips', 0)}</code>)"
             )
             if open_pos:
                 lines.append("")

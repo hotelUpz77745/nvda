@@ -98,9 +98,9 @@
       "api_key_env": "SEC_API_KEY",
       "edgar_atom_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&start=0&count=40&output=atom",
       "user_agent_env": "SEC_EDGAR_USER_AGENT",
-      "poll_interval_sec": 3.0,
-      "_desc_poll_interval_sec": "Период опроса бесплатного SEC EDGAR Atom в секундах (3.0 = безопасно в лимите SEC 10 req/sec)",
-      "http_timeout_sec": 8.0
+      "poll_interval_sec": 5.0,
+      "_desc_poll_interval_sec": "Период опроса бесплатного SEC EDGAR Atom в секундах (5.0 = безопасно из Токио в лимите SEC)",
+      "http_timeout_sec": 15.0
     },
     "truth_social": {
       "enabled": false,
@@ -147,7 +147,7 @@
         },
         {
           "name": "gnews_watchlist",
-          "url": "https://news.google.com/rss/search?q=(Nvidia+OR+Tesla+OR+Trump+tariffs+OR+MicroStrategy+OR+Coinbase+OR+Dogecoin)+when:1h&hl=en-US&gl=US&ceid=US:en"
+          "url": "https://news.google.com/rss/search?q=(Nvidia+OR+Tesla+OR+Trump+tariffs+OR+World+Liberty+OR+WLFI+OR+USD1+OR+MicroStrategy+OR+Coinbase+OR+Dogecoin)+when:1h&hl=en-US&gl=US&ceid=US:en"
         }
       ]
     },
@@ -294,7 +294,17 @@
     "time_slack_sec": 0.1,
     "api_rate_limit_sec": 0.05,
     "taker_fee_rate": 0.0005,
-    "_desc_taker_fee_rate": "Комиссия taker как доля от 1 (0.0005 = 0.05%)"
+    "_desc_taker_fee_rate": "Комиссия taker как доля от 1 (0.0005 = 0.05%)",
+    "rest_keepalive_enabled": true,
+    "_desc_rest_keepalive_enabled": "true = фоновый прогрев подписанной POST-сессии Binance через /fapi/v1/order/test (только при наличии ключей)",
+    "rest_keepalive_interval_sec": 25.0,
+    "_desc_rest_keepalive_interval_sec": "Период проверки простоя POST-сессии в секундах (25.0)",
+    "rest_idle_warmup_sec": 20.0,
+    "_desc_rest_idle_warmup_sec": "Порог простоя POST-сессии до отправки прогревочного POST в секундах (20.0)",
+    "rest_warmup_endpoint": "/fapi/v1/order/test",
+    "_desc_rest_warmup_endpoint": "Официальный подписанный TRADE POST эндпоинт для прогрева TLS/WAF без создания ордера",
+    "rest_warmup_symbol": "BTCUSDT",
+    "_desc_rest_warmup_symbol": "Ликвидный символ для тестового валидационного запроса /fapi/v1/order/test"
   },
   "active_strategies": {
     "_desc_sizing_guide": "Уровень готовности бота (фиды, ИИ, ключи) задаётся выбором passport: impulse_prod_min_v1.json | impulse_prod_pro_v1.json | impulse_prod_ai_v1.json",
@@ -333,6 +343,7 @@
         "NVDAUSDT",
         "TSLAUSDT",
         "TRUMPUSDT",
+        "WLFIUSDT",
         "DOGEUSDT",
         "MSTRUSDT",
         "COINUSDT"

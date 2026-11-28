@@ -121,7 +121,7 @@ class RuleLexiconClassifier(BaseNewsClassifier):
         rumor_hits = list(self._rumor_auto.iter_matches(text))
         is_rumor = bool(rumor_hits)
 
-        # 1. Жёсткий Editorial/Opinion-фильтр (пропускает официальные SEC Form 8-K)
+        # 1. Жёсткий Editorial/Opinion-фильтр и фильтр рекапов прошлого движения цены (пропускает SEC Form 8-K)
         if self._local_nlp is not None and not is_8k:
             is_ed, ed_reason = self._local_nlp.detect_editorial(ev.title, ev.body, allow_question_filter=True)
             if is_ed:
@@ -135,6 +135,20 @@ class RuleLexiconClassifier(BaseNewsClassifier):
                     classify_ts_ms=now_ms,
                     reason=ed_reason or "editorial_filter",
                 )
+            if self.cfg.fast_api_block_price_recap:
+                is_recap, recap_reason = self._local_nlp.detect_price_recap(ev.title, ev.body)
+                if is_recap:
+                    return ClassificationVerdict(
+                        symbol=symbol.upper(),
+                        side="NEUTRAL",
+                        confidence_ratio=0.30,
+                        impact_score=2,
+                        is_rumor=False,
+                        engine=self.engine_name,
+                        classify_ts_ms=now_ms,
+                        reason=recap_reason or "price_recap_filter",
+                        is_price_recap=True,
+                    )
 
         if is_rumor:
             return ClassificationVerdict(

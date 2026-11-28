@@ -32,6 +32,16 @@
       ]
     },
     {
+      "symbol": "WLFIUSDT",
+      "status": "TRADING",
+      "contractType": "PERPETUAL",
+      "filters": [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.00001"},
+        {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1"},
+        {"filterType": "MIN_NOTIONAL", "notional": "5"}
+      ]
+    },
+    {
       "symbol": "BTCUSDT",
       "status": "TRADING",
       "contractType": "PERPETUAL",
