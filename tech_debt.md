@@ -117,3 +117,42 @@ python -m unittest discover -s tests -v
   2. **Стрим позиций (`API/BINANCE/ws_position_stream.py`):** портирован `BinanceListenKeyManager` + `BinanceAccountPositionParser` + `BinanceFuturesPositionStream` из `HRON_3` (`ACCOUNT_UPDATE`, HEDGE + BOTH). Ручное закрытие на бирже мгновенно очищает память и сбрасывает `CFG/runtime/<slot>/<sym>.json` в дефолт (`in_position: false`, поля `null`); REST используется на старте, при реконнекте стрима и как редкий страховочный fallback (`PositionReconciliationService`).
   3. **Удаление `dry_run` из PROD + Fail-Fast (`NewsBot/CORE/startup_validator.py`):** исключён двойной источник истины. Для бумаги — `NewsPaper`; боевой `NewsBot` на старте жёстко валидирует все `required_env_keys` выбранного паспорта + Binance + TG и падает с `RuntimeError`, если чего-то не хватает.
   4. **Уровневые паспорта (`NewsBot/CFG/strategies/`):** `impulse_paper_v1.json`, `impulse_prod_min_v1.json`, `impulse_prod_pro_v1.json`, `impulse_prod_ai_v1.json` — все с единым проверенным в бэктесте риск-профилем `WIDE_RIDE`, отличающиеся `feeds_override`, движком классификатора, проверками стакана и `required_env_keys`.
+
+
+
+### ADR-008: Полуумный локальный NLP (VADER + RapidFuzz), Editorial-фильтр, 24ч RSS Story-Cooldown, Hybrid Groq (`openai/gpt-oss-20b`), полный стек 5 контуров фидов и деплой `NewsPaper` в Токио
+- **Проблемы, вскрытые прогоном сырой 7-дневной RSS-ленты (`76` новостей):**
+  1. Голое `returns` давало ложный `LONG` на доходности (*"34% Annual MSTR Returns While Strategy Sits \$12B Underwater"*).
+  2. Редакционные/обзорные заголовки (*"outlook"*, *"Here's How"*, *"small club of ousted founders"*, вопросы `?`) просачивались в импульсные входы.
+  3. 5 перепечаток одной и той же истории разными СМИ в течение 20 часов проходили короткий дедуп.
+  4. На Groq старая модель `llama-3.1-8b-instant` снята (`404`), а Synoptic WS без подписки и `streamIds` закрывал сокет с `"No readable streams"`.
+- **Решение:**
+  1. **Полуумный локальный NLP (`NewsBot/CLASSIFIER/local_nlp_scorer.py`):** финансово-расширенный `vaderSentiment` + контрастные оговорки (`but`/`while`/`however`/`despite`) + `rapidfuzz` C++ SIMD + жёсткий Editorial/Opinion-фильтр (включая `?` и нормализацию типографских апострофов `’`). На медленных RSS zero-lexicon rescue отключён; VADER conflict guard гасит слабые ложные совпадения.
+  2. **Дедуп + 24ч Story-Cooldown:** `rapidfuzz.fuzz.token_set_ratio >= 88%` в `EventDeduplicator` + `rss_story_cooldown_sec = 86400.0` (24ч) в `MicrostructureGate` по `(symbol, side)` (взводится и после входа, и после блокировки RSS по `ANTI_CHASE`).
+  3. **Бэктест после фикса (`aggTrades`):**
+     - Сырая 7-дневная RSS-лента (`76` новостей): **`0` ложных сделок (`\$1,000 → \$1,000`, `MaxDD 0%`)** (было `9` убытков на `-\$28.24`).
+     - Боевая breaking-лента + 4 ловушки (`--mode stress`, `engine="hybrid"`, живой Groq `openai/gpt-oss-20b` ~`304 мс`, `fast_path=12 / ai=2`): **`\$1,000.00 → \$1,357.75` (`+\$357.75`, ROI `+35.78%`, DirAcc `100%`, WR `87.5%`, PF `103.97`, MaxDD `\$3.47`)**.
+  4. **Полный 5-контурный стек фидов в MAX-паспорте (`impulse_prod_ai_v1.json`, выбран в `NewsPaper` и `NewsBot`):**
+     - `tree_news` (WS auth + парсинг `mainStock`/`stockSuggestions`/`symbols`),
+     - `synoptic` (WS `wss://ws.api.synoptic.com/v1/on-stream-post` с `streamIds`, `x-api-key` и обработкой `sub_ack`),
+     - `telegram_stream` (`NewsBot/INGESTION/telegram_stream_feed.py` — `<300 мс` MTProto PUSH через `Telethon`, 8 breaking-каналов, `auto_join_channels=true`, хелпер `auth_tg_stream.py`),
+     - `sec_edgar` (бесплатный прямой `sec.gov` Atom 8-K, `ws_mode=false`),
+     - `rss_poller` (`NewsBot/INGESTION/rss_poller_feed.py` — 7 живых RSS с `ETag/304`).
+  5. **Telegram-панель управления (`NewsBot/TG/router.py`):** 100% паритет с CLAVA (`▶️ Start`, `ℹ️ Status`, `⏸️ Stop`, `📊 Analytics` с CSV/TXT/Refresh/per_feed, `📜 Logs` с tail/ZIP/backup).
+
+---
+
+## Текущий статус прогресса разработки (`2026-11-28`)
+
+- **Архитектура и качество кода:** `101` Python-файл, аудит протокола `bad=[]` (`max=binance_broker.py`, `569` строк), юнит-тесты **`50/50 OK`**.
+- **Бумажный контур (`NewsPaper`):** **ЗАДЕПЛОЕН И РАБОТАЕТ В ТОКИО** (`103.27.132.132`, `/opt/nvda`, `news_paper.service`, паспорт `impulse_prod_ai_v1.json`, `risk_parity_atr` = `\$25` риск/сделка, сайз `\$20–\$2,000`, `auto_start=true`). Все **5/5 фидов онлайн**:
+  - `tree_news` (authenticated),
+  - `synoptic` (7/7 стримов: Truth Social, White House, Tariffs, Crypto, CPI/PPI/NFP, New Listings, PACER),
+  - `telegram_stream` (8/8 breaking-каналов по MTProto PUSH),
+  - `sec_edgar` (40 свежих 8-K),
+  - `rss_poller` (7/7 лент, 105 seeded),
+  - IPC `MASTER` `20ms` (`6/6` тикеров, ATR прогрет), TG-бот `@nvda_forecast_bot` онлайн.
+- **Следующий этап (после 3–7 дней живого прогона `NewsPaper`):**
+  1. Разобрать живые логи, `trades_ledger_news_impulse_paper.csv` и статистику срабатываний `Hybrid AI` (`fast` vs `ai`) и `per_feed`.
+  2. При чистых результатах — добавить в `.env` боевые `BINANCE_API_KEY` / `BINANCE_API_SECRET` (включить Hedge Mode + плечо `5x–10x` на Binance Futures) и отдельный `TG_TOKEN_PROD`, прогнать `python NewsBot/main.py --check` и поднять `news_bot.service` на малом стартовом сайзе (`fixed \$20`), затем перевести на `risk_parity_atr`.
+  3. *(При одновременном запуске `NewsBot` + `NewsPaper` на одном сервере — отключить `telegram_stream` в одном из них или завести 2-ю Telethon `.session`, чтобы избежать SQLite-блокировки.)*
