@@ -80,6 +80,28 @@ class TreeNewsWsFeed(BaseNewsFeed):
             for s in suggestions:
                 if isinstance(s, dict) and s.get("coin"):
                     raw_syms.append(f"{str(s['coin']).upper().strip()}USDT")
+        stock_sugs = payload.get("stockSuggestions")
+        if isinstance(stock_sugs, list):
+            for s in stock_sugs:
+                if isinstance(s, dict):
+                    tk = s.get("ticker") or s.get("symbol") or s.get("stock")
+                    if tk:
+                        raw_syms.append(f"{str(tk).upper().strip()}USDT")
+                elif isinstance(s, str) and s.strip():
+                    raw_syms.append(f"{s.upper().strip()}USDT")
+        main_stock = payload.get("mainStock")
+        if isinstance(main_stock, str) and main_stock.strip():
+            raw_syms.append(f"{main_stock.upper().strip()}USDT")
+        elif isinstance(main_stock, dict):
+            tk = main_stock.get("ticker") or main_stock.get("symbol")
+            if tk:
+                raw_syms.append(f"{str(tk).upper().strip()}USDT")
+        symbols_list = payload.get("symbols")
+        if isinstance(symbols_list, list):
+            for sym in symbols_list:
+                if isinstance(sym, str) and sym.strip():
+                    cleaned = sym.upper().strip().replace("_", "").replace("-", "")
+                    raw_syms.append(cleaned if cleaned.endswith("USDT") else f"{cleaned}USDT")
         coin = payload.get("coin")
         if isinstance(coin, str) and coin.strip():
             raw_syms.append(f"{coin.upper().strip()}USDT")

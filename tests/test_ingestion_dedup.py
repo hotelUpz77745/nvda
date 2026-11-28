@@ -82,12 +82,24 @@ class TestIngestionAndDedup(unittest.TestCase):
 
     def test_parsers_tree_synoptic_sec_truth_social(self) -> None:
         tree_ev = TreeNewsWsFeed.parse_payload(
-            {"_id": "t1", "title": "NVDA CEO returns", "url": "https://x.com/1", "time": 1700000000, "coin": "NVDA"}
+            {
+                "_id": "t1",
+                "title": "NVDA CEO returns",
+                "url": "https://x.com/1",
+                "time": 1700000000,
+                "coin": "NVDA",
+                "mainStock": "TSLA",
+                "stockSuggestions": [{"ticker": "COIN"}],
+                "symbols": ["MSTR_USDT"],
+            }
         )
         self.assertIsNotNone(tree_ev)
         assert tree_ev is not None
         self.assertEqual(tree_ev.source_ts_ms, 1700000000000)
         self.assertIn("NVDAUSDT", tree_ev.raw_symbols)
+        self.assertIn("TSLAUSDT", tree_ev.raw_symbols)
+        self.assertIn("COINUSDT", tree_ev.raw_symbols)
+        self.assertIn("MSTRUSDT", tree_ev.raw_symbols)
 
         syn_ev = SynopticWsFeed.parse_payload(
             {"data": {"id": "s1", "headline": "Trump pauses tariffs", "publishedAt": "2026-11-27T00:00:00Z", "tickers": ["TRUMP"]}}
