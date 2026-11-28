@@ -9,6 +9,8 @@ venv/
 
 # Secrets & local runtime state
 .env
+*.session
+*.session-journal
 *.log
 *.log.*
 logs/
