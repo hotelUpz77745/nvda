@@ -57,9 +57,9 @@
   Подписан на `@TreeNewsFeed`, `@tier10k`, `@WatcherGuru`, `@BWEnews`, `@binance_announcements` через `Telethon`.
   Чтобы активировать, выполните **1 раз** интерактивную авторизацию (введёте номер телефона и код из Telegram):
   ```bash
-  python NewsBot/INGESTION/telegram_stream_feed.py --auth
+  python auth_tg_stream.py
   ```
-  Создастся файл `NewsBot/CACHE/tg_news_stream.session` — скопируйте его вместе с проектом в Токио, и бот будет получать новости в реальном времени без единого опроса.
+  Скрипт создаст `NewsBot/CACHE/tg_news_stream.session` и сразу покажет последний живой пост из каждого из 5 breaking-каналов. Скопируйте этот `.session` файл вместе с проектом в Токио, и бот будет получать новости в реальном времени без единого опроса.
 
 > **Почему отключён прямой `truth_social` поллер?** Cloudflare отдаёт `HTTP 403` на прямые серверные запросы. Посты Трампа из Truth Social приходят чисто и быстрее через **`Tree News WS`** (который уже включён в `NewsPaper`).
 
