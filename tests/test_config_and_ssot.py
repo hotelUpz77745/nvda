@@ -32,7 +32,7 @@ class TestConfigAndSSOT(unittest.TestCase):
         self.assertIn("TRUMPUSDT", prod_passport.symbols)
         self.assertNotIn("BTCUSDT", prod_passport.symbols)
         self.assertEqual(prod_passport.entry_execution.order_type, "MARKET")
-        self.assertFalse(prod_passport.microstructure_gate.orderbook_guards_enabled)
+        self.assertTrue(prod_passport.microstructure_gate.orderbook_guards_enabled)
         self.assertEqual(prod_passport.stop_loss.mode, "atr")
         self.assertAlmostEqual(prod_passport.stop_loss.atr.multiplier, 2.0)
         self.assertAlmostEqual(prod_passport.stop_loss.atr.refresh_sec, 900.0)
@@ -42,8 +42,10 @@ class TestConfigAndSSOT(unittest.TestCase):
         self.assertTrue(prod_app["telegram"]["enabled"])
         self.assertTrue(paper_app["telegram"]["enabled"])
         self.assertNotIn("dry_run", prod_app["binance_futures"])
-        self.assertEqual(prod_passport.passport_tier, "PROD_MIN")
-        self.assertEqual(paper_passport.passport_tier, "PAPER")
+        self.assertEqual(prod_passport.passport_tier, "PROD_AI")
+        self.assertEqual(paper_passport.passport_tier, "PROD_AI")
+        self.assertEqual(prod_passport.classifier.engine, "hybrid")
+        self.assertEqual(paper_passport.classifier.engine, "hybrid")
 
     def test_ssot_violation_rejected(self) -> None:
         prod_app = StrictConfigLoader.read_json(ROOT_DIR / "NewsBot" / "CFG" / "app.json")

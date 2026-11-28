@@ -74,7 +74,20 @@
       "api_key_env": "SYNOPTIC_API_KEY",
       "ping_sec": 15.0,
       "reconnect_min_sec": 1.0,
-      "reconnect_max_sec": 25.0
+      "reconnect_max_sec": 25.0,
+      "stream_ids": [
+        "01JEYDKB3PH1WJ1BANH2V0H9HP",
+        "01JEBJDBPPDYDSVRYM4SKT8XY7",
+        "01JR64FD6DR3W9ZPETYTDVPH7C",
+        "01JJ2C5SZ56VJYSZ2054GG8HTG",
+        "01J366F54MX6HBQHATHN7CHS06",
+        "01JTJJHTN2G6P6MDTMHB42JBYA",
+        "01J366WJBXF6BN036SXVNRAP8A",
+        "01JFMSTZ3VDS5PPYXESADK1W6R",
+        "01KWY8AA9Y1H62Z34JVJ8P1KZ1",
+        "01JQ71M21G1Z8FBJM8XPGJZHMB"
+      ],
+      "_desc_stream_ids": "Список streamIds Synoptic (Trump Truth Social, White House, Tariffs, Crypto, PACER, Listings и др.)"
     },
     "sec_edgar": {
       "enabled": true,
@@ -287,7 +300,7 @@
     "_desc_sizing_guide": "Уровень готовности бота (фиды, ИИ, ключи) задаётся выбором passport: impulse_prod_min_v1.json | impulse_prod_pro_v1.json | impulse_prod_ai_v1.json",
     "news_impulse_main": {
       "enabled": true,
-      "passport": "impulse_prod_min_v1.json",
+      "passport": "impulse_prod_ai_v1.json",
       "api_key_name": "BINANCE_API_KEY",
       "api_secret_name": "BINANCE_API_SECRET",
       "start_balance_usd": 1000.0,

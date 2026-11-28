@@ -94,6 +94,12 @@ class NewsInterpreterBacktester:
                 passport,
                 capital=dataclasses.replace(passport.capital, sizing_mode=sizing_mode_override.strip().lower()),
             )
+        # Исторические aggTrades не содержат стакана @bookTicker -> в бэктесте стаканный guard отключается
+        if passport.microstructure_gate.orderbook_guards_enabled:
+            passport = dataclasses.replace(
+                passport,
+                microstructure_gate=dataclasses.replace(passport.microstructure_gate, orderbook_guards_enabled=False),
+            )
         self.passport = passport
         self.app_cfg = app_cfg
         self.spec_manager = spec_manager

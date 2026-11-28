@@ -79,8 +79,15 @@ class NewsTelegramRouter:
             eq = slot.broker.get_equity_usd()
             open_pos = slot.broker.get_all_open_positions()
             st = slot.orchestrator.stats
+            clf = slot.orchestrator.classifier
+            ai_info = ""
+            if hasattr(clf, "fast_path_hits") and hasattr(clf, "ai_escalations"):
+                ai_info = f" | fast={clf.fast_path_hits}/ai={clf.ai_escalations}"
             lines.append("")
-            lines.append(f"🎯 <b>Слот #1:</b> <code>{slot.slot_id}</code> ({slot.passport.classifier.engine})")
+            lines.append(
+                f"🎯 <b>Слот #1:</b> <code>{slot.slot_id}</code> "
+                f"[<code>{slot.passport.passport_tier}</code> | <code>{slot.passport.classifier.engine}</code>{ai_info}]"
+            )
             lines.append(
                 f"Equity: <b>${eq:,.2f}</b> | Открыто: <b>{len(open_pos)}/{slot.passport.capital.max_open_positions}</b>"
             )
@@ -95,9 +102,11 @@ class NewsTelegramRouter:
                 for sym, pos in sorted(open_pos.items()):
                     px = float(getattr(slot.broker, "last_prices", {}).get(sym, pos.entry_price))
                     upnl = ((px - pos.entry_price) * pos.qty) if pos.side == "LONG" else ((pos.entry_price - px) * pos.qty)
+                    sl_s = f"{pos.stop_loss:.6g}" if pos.stop_loss is not None else "—"
                     lines.append(
                         f"• <b>{sym}</b> <code>{pos.side}</code> qty=<code>{pos.qty}</code> "
-                        f"in=<code>{pos.entry_price:.6g}</code> now=<code>{px:.6g}</code> uPnL=<b>${upnl:+.2f}</b>"
+                        f"in=<code>{pos.entry_price:.6g}</code> now=<code>{px:.6g}</code> "
+                        f"SL=<code>{sl_s}</code> uPnL=<b>${upnl:+.2f}</b>"
                     )
         return "\n".join(lines)
 
@@ -111,26 +120,46 @@ class NewsTelegramRouter:
             slot.broker.get_equity_usd(),
         )
         st = slot.analytics.state
+        open_cnt = int(st["open_longs"]) + int(st["open_shorts"])
+        hold_min = st["hold_min_sec"] if st["hold_min_sec"] is not None else 0.0
+        feeds_str = ", ".join(
+            f"{k}:{v['trades']}({v['net_pnl_usd']:+.1f}$)"
+            for k, v in (st.get("per_feed") or {}).items()
+        ) or "—"
         return (
-            f"📊 <b>Аналитика слота #1</b> (<code>{st['mode']}</code>)\n"
-            f"ID: <code>{st['strategy_id']}</code>\n"
+            f"📊 <b>Аналитика стратегии #1</b> (<code>{st['mode']}</code>)\n"
+            f"ID: <code>{st['strategy_id']}</code> | Паспорт: <code>{slot.passport.passport_tier}</code>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"Старт: <code>${st['start_balance_usd']:,.2f}</code> → Equity: <b>${st['current_equity_usd']:,.2f}</b>\n"
             f"Net PnL: <b>${st['net_pnl_usd']:+,.2f}</b> (<b>{st['roi_pct']:+.2f}%</b>)\n"
-            f"MaxDD: <code>{st['max_drawdown_pct']:.2f}%</code> (<code>${st['max_drawdown_usd']:,.2f}</code>)\n"
+            f"MaxDD: <code>{st['max_drawdown_pct']:.2f}%</code> (<code>${st['max_drawdown_usd']:,.2f}</code>) | "
+            f"MinEq: <code>${st['min_equity_usd']:,.2f}</code>\n"
             f"Сделок: <b>{st['trades_total']}</b> | WR: <b>{st['winrate_pct']:.1f}%</b> | PF: <b>{st['profit_factor']:.2f}</b>\n"
             f"Комиссии: <code>-${abs(st['total_fees_usd']):,.2f}</code>\n"
-            f"Удержание (сек): avg <code>{st['hold_avg_sec']}</code> | max <code>{st['hold_max_sec']}</code>"
+            f"Удержание (сек): min <code>{hold_min}</code> / avg <code>{st['hold_avg_sec']}</code> / max <code>{st['hold_max_sec']}</code>\n"
+            f"Ср. сделка: <code>${st['avg_trade_pnl_usd']:+.2f}</code> (<code>{st['avg_trade_roi_pct']:+.2f}%</code>)\n"
+            f"Лучшая: <code>${st['best_trade_usd']:+.2f}</code> | Худшая: <code>${st['worst_trade_usd']:+.2f}</code>\n"
+            f"Открыто сейчас: <b>{open_cnt}</b> (<code>{st['open_longs']}L / {st['open_shorts']}S</code>)\n"
+            f"По фидам: <code>{feeds_str}</code>"
         )
 
     async def on_start_trading(self, message: Message) -> None:
         changed = self.runtime.start_trading(persist_app_cfg=True)
-        txt = "✅ <b>Торговля запущена!</b>" if changed else "ℹ️ Торговля уже запущена."
+        txt = (
+            "✅ <b>Торговля запущена!</b>\nСтатус: <b>▶️ Running</b> (<code>auto_start=true</code> сохранён)."
+            if changed
+            else "ℹ️ Торговля уже запущена (<b>▶️ Running</b>)."
+        )
         await message.answer(txt, reply_markup=get_main_keyboard(), parse_mode="HTML")
 
     async def on_stop_trading(self, message: Message) -> None:
         changed = self.runtime.stop_trading(persist_app_cfg=True)
-        txt = "⏸️ <b>Торговля поставлена на паузу.</b>" if changed else "ℹ️ Торговля уже на паузе."
+        txt = (
+            "⏸️ <b>Торговля поставлена на паузу</b> (<code>auto_start=false</code> сохранён).\n"
+            "Новые входы заблокированы. Открытые позиции и виртуальные триггеры SL/Trailing продолжают контролироваться."
+            if changed
+            else "ℹ️ Торговля уже на паузе (<b>⏸️ Paused</b>)."
+        )
         await message.answer(txt, reply_markup=get_main_keyboard(), parse_mode="HTML")
 
     async def on_status(self, message: Message) -> None:
@@ -165,7 +194,11 @@ class NewsTelegramRouter:
         if not csv_path.exists():
             await callback.message.answer("⚠️ Файл сделок ещё пуст.")
             return
-        await callback.message.answer_document(FSInputFile(str(csv_path), filename=csv_path.name))
+        await callback.message.answer_document(
+            FSInputFile(str(csv_path), filename=csv_path.name),
+            caption=f"📝 <b>Trades Ledger (.csv)</b>: <code>{slot.slot_id}</code>",
+            parse_mode="HTML",
+        )
 
     async def cb_analytics_txt(self, callback: CallbackQuery) -> None:
         await callback.answer()
@@ -177,7 +210,11 @@ class NewsTelegramRouter:
         if not txt_path.exists():
             await callback.message.answer("⚠️ Сводка ещё не создана.")
             return
-        await callback.message.answer_document(FSInputFile(str(txt_path), filename=txt_path.name))
+        await callback.message.answer_document(
+            FSInputFile(str(txt_path), filename=txt_path.name),
+            caption=f"📄 <b>Summary Report (.txt)</b>: <code>{slot.slot_id}</code>",
+            parse_mode="HTML",
+        )
 
     async def on_logs(self, message: Message) -> None:
         await message.answer("📜 <b>Выгрузка логов и Runtime Backup:</b>", reply_markup=get_logs_inline_keyboard(), parse_mode="HTML")

@@ -78,7 +78,8 @@ class TestMicrostructureAndPrecompute(unittest.TestCase):
     def test_gate_cooldown_and_stale_event(self) -> None:
         t0 = 1_700_000_000_000
         self.state.on_book_ticker(BookTickerTick("NVDAUSDT", 150.00, 100.0, 150.10, 100.0, t0))
-        ev_old = NewsEvent("e_old", "synoptic", "x", "Old news", "", None, t0 - 15_000, t0)
+        stale_age_ms = self.passport.microstructure_gate.max_event_age_ms + 5_000
+        ev_old = NewsEvent("e_old", "synoptic", "x", "Old news", "", None, t0 - stale_age_ms, t0)
         dec_old = self.gate.evaluate("NVDAUSDT", "LONG", ev_old, now_ms=t0)
         self.assertFalse(dec_old.allowed)
         self.assertIn("STALE_EVENT", dec_old.reason)

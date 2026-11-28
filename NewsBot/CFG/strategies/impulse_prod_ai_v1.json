@@ -8,16 +8,19 @@
     "TG_TOKEN_PROD",
     "SEC_EDGAR_USER_AGENT",
     "TREE_NEWS_API_KEY",
+    "SYNOPTIC_API_KEY",
+    "TG_API_ID",
+    "TG_API_HASH",
     "FAST_LLM_API_KEY"
   ],
   "_desc_required_env_keys": "Обязательные ключи в .env для этого паспорта (в PROD при отсутствии — жёсткое падение на старте)",
   "feeds_override": {
     "sec_edgar": true,
     "tree_news": true,
-    "synoptic": false,
-    "truth_social": false,
-    "rss_poller": false,
-    "telegram_stream": false
+    "synoptic": true,
+    "telegram_stream": true,
+    "rss_poller": true,
+    "truth_social": false
   },
   "_desc_feeds_override": "Какие новостные фиды включает этот паспорт поверх app.json[news_feeds]",
   "watchlist_entities": {
@@ -457,8 +460,8 @@
     "_desc_local_nlp_fuzzy_threshold_ratio": "Порог RapidFuzz partial_ratio как доля от 1 (0.88 = 88%) для мягкого матчинга многословных катализаторов"
   },
   "microstructure_gate": {
-    "max_event_age_ms": 5000,
-    "_desc_max_event_age_ms": "Максимальный возраст новости от source_ts_ms до гейта в мс (5000 = 5 сек)",
+    "max_event_age_ms": 30000,
+    "_desc_max_event_age_ms": "Максимальный возраст новости в мс для полного мульти-стрима (30000 = 30с; от уже отыгранного спайка защищает Anti-FOMO)",
     "max_quote_age_ms": 3000,
     "_desc_max_quote_age_ms": "Максимальный возраст последней котировки в мс (3000 = 3 сек)",
     "chase_window_sec": 3.0,

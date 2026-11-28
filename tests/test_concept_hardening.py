@@ -145,6 +145,7 @@ class TestConceptHardening(unittest.TestCase):
         # 1. 15m Insider Anti-FOMO: ATR=2.0, 15m open=136.0, текущая цена 146.0 (+10.0 > 4*2.0=8.0) -> блок!
         stop_calc.set_atr("NVDAUSDT", 2.0)
         stop_calc.set_bar_open("NVDAUSDT", 136.0)
+        ms.on_book_ticker(BookTickerTick("NVDAUSDT", 145.95, 100.0, 146.05, 100.0, 60_000))
         ms.on_agg_trade(AggTradeTick("NVDAUSDT", 145.5, 5.0, 50_000, False))
         ms.on_agg_trade(AggTradeTick("NVDAUSDT", 146.0, 5.0, 60_000, False))
         ev = NewsEvent("ins1", "rss", "CNBC", "Nvidia reinstates Huang", "", None, 60_000, 60_010)
@@ -279,6 +280,7 @@ class TestConceptHardening(unittest.TestCase):
         gate = MicrostructureGate(self.passport.microstructure_gate, ms, stop_calc=stop_calc)
         stop_calc.set_atr("NVDAUSDT", 2.0)
         stop_calc.set_bar_open("NVDAUSDT", 136.0)
+        ms.on_book_ticker(BookTickerTick("NVDAUSDT", 145.95, 100.0, 146.05, 100.0, 60_000))
         ms.on_agg_trade(AggTradeTick("NVDAUSDT", 146.0, 5.0, 60_000, False))
 
         ev_cnbc = NewsEvent("r_cnbc", "google_news_rss", "CNBC", "Nvidia reinstates Huang - CNBC", "", None, 60_000, 60_010)
@@ -289,6 +291,7 @@ class TestConceptHardening(unittest.TestCase):
         # Спустя 7 часов новая 15m свеча спокойна, но RSS-повтор по (NVDAUSDT, LONG) заблокирован на 24ч!
         ts_7h = 60_050 + 7 * 3_600_000
         stop_calc.set_bar_open("NVDAUSDT", 145.5)
+        ms.on_book_ticker(BookTickerTick("NVDAUSDT", 145.95, 100.0, 146.05, 100.0, ts_7h))
         ms.on_agg_trade(AggTradeTick("NVDAUSDT", 146.0, 5.0, ts_7h, False))
         ev_nbc = NewsEvent("r_nbc", "google_news_rss", "NBC", "Huang reinstated as CEO - NBC", "", None, ts_7h, ts_7h + 10)
         dec2 = gate.evaluate("NVDAUSDT", "LONG", ev_nbc, now_ms=ts_7h + 50, check_event_age=False)

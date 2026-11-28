@@ -11,7 +11,7 @@ import random
 import socket
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import aiohttp
 
@@ -29,9 +29,12 @@ class SynopticConfig:
     ping_sec: float
     reconnect_min_sec: float
     reconnect_max_sec: float
+    stream_ids: Tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "SynopticConfig":
+        raw_ids = raw["stream_ids"]
+        s_ids = tuple(str(x).strip() for x in raw_ids if str(x).strip()) if isinstance(raw_ids, list) else ()
         return cls(
             enabled=bool(raw["enabled"]),
             ws_url=str(raw["ws_url"]).strip(),
@@ -39,6 +42,7 @@ class SynopticConfig:
             ping_sec=float(raw["ping_sec"]),
             reconnect_min_sec=float(raw["reconnect_min_sec"]),
             reconnect_max_sec=float(raw["reconnect_max_sec"]),
+            stream_ids=s_ids,
         )
 
 
@@ -120,9 +124,12 @@ class SynopticWsFeed(BaseNewsFeed):
         backoff = self.cfg.reconnect_min_sec
         sep = "&" if "?" in self.cfg.ws_url else "?"
         url = f"{self.cfg.ws_url}{sep}apiKey={self.api_key}"
+        if self.cfg.stream_ids:
+            url += "&streamIds=" + ",".join(self.cfg.stream_ids)
 
         try:
             while not self._stop.is_set():
+                no_streams_notice = False
                 try:
                     async with self._session.ws_connect(
                         url,
@@ -134,7 +141,9 @@ class SynopticWsFeed(BaseNewsFeed):
                     ) as ws:
                         self._connected = True
                         backoff = self.cfg.reconnect_min_sec
-                        self.logger.info("[SYNOPTIC] Connected to WS stream")
+                        self.logger.info(
+                            f"[SYNOPTIC] Connected to WS stream (streams={len(self.cfg.stream_ids) or 'account_default'})"
+                        )
                         async for msg in ws:
                             if self._stop.is_set():
                                 break
@@ -143,6 +152,15 @@ class SynopticWsFeed(BaseNewsFeed):
                                 try:
                                     payload = loads_json(msg.data)
                                 except Exception:
+                                    continue
+                                if isinstance(payload, dict) and payload.get("event") in ("ack", "info"):
+                                    info_msg = str((payload.get("data") or {}).get("message") or "")
+                                    if "no readable streams" in info_msg.lower():
+                                        no_streams_notice = True
+                                        self.logger.warning(
+                                            "[SYNOPTIC] Нет доступных подписок на стримы в аккаунте Synoptic "
+                                            "(подпишитесь на нужные free-стримы на synoptic.com). Повтор через 60с."
+                                        )
                                     continue
                                 ev = self.parse_payload(payload, recv_ts_ms=recv_ms)
                                 if ev is not None:
@@ -155,9 +173,13 @@ class SynopticWsFeed(BaseNewsFeed):
                 except Exception as exc:
                     self._connected = False
                     self.logger.warning(f"[SYNOPTIC] Reconnecting in {backoff:.1f}s: {exc}")
-                    jitter = backoff * (0.7 + random.random() * 0.6)
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await asyncio.sleep(min(self.cfg.reconnect_max_sec, jitter))
+                self._connected = False
+                if self._stop.is_set():
+                    break
+                delay = 60.0 if no_streams_notice else min(self.cfg.reconnect_max_sec, backoff * (0.7 + random.random() * 0.6))
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.sleep(delay)
+                if not no_streams_notice:
                     backoff = min(self.cfg.reconnect_max_sec, backoff * 1.7)
         finally:
             await self.aclose()
