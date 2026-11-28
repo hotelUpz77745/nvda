@@ -146,13 +146,18 @@
       "session_path": "NewsBot/CACHE/tg_news_stream",
       "_desc_session_path": "Путь к файлу сессии Telethon (создаётся 1 раз: python NewsBot/INGESTION/telegram_stream_feed.py --auth)",
       "channels": [
-        "TreeNewsFeed",
-        "tier10k",
+        "WalterBloomberg",
+        "FinancialJuice",
+        "solidintel",
         "WatcherGuru",
+        "TreeNewsFeed",
+        "wublockchainenglish",
         "BWEnews",
         "binance_announcements"
       ],
-      "_desc_channels": "Публичные breaking-каналы Telegram для мгновенной подписки (без @)"
+      "_desc_channels": "Публичные breaking-каналы Telegram для мгновенной подписки (без @)",
+      "auto_join_channels": true,
+      "_desc_auto_join_channels": "true = автоматически подписываться на каналы при left=True (без подписки Telegram MTProto не пушит сообщения!)"
     }
   },
   "telemetry_zmq": {

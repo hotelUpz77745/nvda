@@ -19,9 +19,11 @@ from NewsBot.INGESTION.base_feed import BaseNewsFeed, NewsCallbackFn, is_placeho
 
 try:
     from telethon import TelegramClient, events as tg_events  # type: ignore[import-untyped]
+    from telethon.tl.functions.channels import JoinChannelRequest  # type: ignore[import-untyped]
 except ImportError:  # pragma: no cover
     TelegramClient = None  # type: ignore[assignment,misc]
     tg_events = None  # type: ignore[assignment]
+    JoinChannelRequest = None  # type: ignore[assignment,misc]
 
 _WS_RE = re.compile(r"\s+")
 _CASHTAG_RE = re.compile(r"\$([A-Z]{2,6})\b")
@@ -34,6 +36,7 @@ class TelegramStreamConfig:
     api_hash_env: str
     session_path: str
     channels: Tuple[str, ...]
+    auto_join_channels: bool = True
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "TelegramStreamConfig":
@@ -48,6 +51,7 @@ class TelegramStreamConfig:
             api_hash_env=str(raw["api_hash_env"]).strip(),
             session_path=str(raw["session_path"]).strip(),
             channels=chans,
+            auto_join_channels=bool(raw["auto_join_channels"]),
         )
 
 
@@ -149,6 +153,16 @@ class TelegramStreamFeed(BaseNewsFeed):
             for ch in self.cfg.channels:
                 try:
                     ent = await client.get_entity(ch)
+                    # Без подписки (left=True) Telegram MTProto НЕ пушит UpdateNewChannelMessage!
+                    if getattr(ent, "left", False):
+                        if self.cfg.auto_join_channels and JoinChannelRequest is not None:
+                            await client(JoinChannelRequest(ent))
+                            self.logger.info(f"[TG_STREAM] Подписался на @{ch} для получения real-time PUSH")
+                            await asyncio.sleep(1.5)
+                        else:
+                            self.logger.warning(
+                                f"[TG_STREAM] Аккаунт НЕ подписан на @{ch} (left=True) — PUSH не придёт!"
+                            )
                     resolved_chats.append(ent)
                 except Exception as exc:
                     self.logger.warning(f"[TG_STREAM] Не удалось подписаться на @{ch}: {exc}")

@@ -198,10 +198,12 @@ class TestIngestionAndDedup(unittest.TestCase):
                 "api_id_env": "TG_API_ID",
                 "api_hash_env": "TG_API_HASH",
                 "session_path": "NewsBot/CACHE/tg_news_stream",
-                "channels": ["@TreeNewsFeed", "tier10k"],
+                "channels": ["@TreeNewsFeed", "WalterBloomberg"],
+                "auto_join_channels": True,
             }
         )
-        self.assertEqual(cfg.channels, ("TreeNewsFeed", "tier10k"))
+        self.assertEqual(cfg.channels, ("TreeNewsFeed", "WalterBloomberg"))
+        self.assertTrue(cfg.auto_join_channels)
         ev = TelegramStreamFeed.parse_message_text(
             msg_id=42,
             channel="@TreeNewsFeed",
