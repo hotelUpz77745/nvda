@@ -153,13 +153,15 @@ class SynopticWsFeed(BaseNewsFeed):
                                     payload = loads_json(msg.data)
                                 except Exception:
                                     continue
-                                if isinstance(payload, dict) and payload.get("event") in ("ack", "info"):
+                                if isinstance(payload, dict) and payload.get("event") in ("ack", "sub_ack", "info"):
                                     info_msg = str((payload.get("data") or {}).get("message") or "")
-                                    if "no readable streams" in info_msg.lower():
+                                    if payload.get("event") == "sub_ack":
+                                        self.logger.info(f"[SYNOPTIC] {info_msg}")
+                                    elif "no readable streams" in info_msg.lower():
                                         no_streams_notice = True
                                         self.logger.warning(
                                             "[SYNOPTIC] Нет доступных подписок на стримы в аккаунте Synoptic "
-                                            "(подпишитесь на нужные free-стримы на synoptic.com). Повтор через 60с."
+                                            "(подпишитесь на нужные free-стримы на synoptic.com/p/marketplace/streams). Повтор через 60с."
                                         )
                                     continue
                                 ev = self.parse_payload(payload, recv_ts_ms=recv_ms)
