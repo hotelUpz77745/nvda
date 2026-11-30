@@ -141,11 +141,9 @@
     "WLFIUSDT": {
       "aliases": [
         "WLFI",
-        "",
         "World Liberty",
         "World Liberty Financial",
         "USD1",
-        "",
         "WLF"
       ],
       "sec_cik": null,
@@ -485,9 +483,9 @@
     "slm_timeout_sec": 0.35,
     "fast_api_url": "https://api.groq.com/openai/v1/chat/completions",
     "_desc_fast_api_url": "URL внешнего быстрого OpenAI-совместимого LLM (Groq/Cerebras) для engine='fast_api'; null если не используется",
-    "fast_api_model": "openai/gpt-oss-20b",
+    "fast_api_model": "openai/gpt-oss-120b",
     "fast_api_key_env": "FAST_LLM_API_KEY",
-    "fast_api_timeout_sec": 3.0,
+    "fast_api_timeout_sec": 4.5,
     "editorial_terms": [
       "outlook",
       "here's how",
@@ -641,7 +639,13 @@
       "check_after_sec": 90.0,
       "_desc_check_after_sec": "Через сколько секунд после входа проверять наличие реакции рынка (90.0 = 1.5 мин)",
       "min_favorable_move_ratio": 0.003,
-      "_desc_min_favorable_move_ratio": "Минимальный пиковый ход в нашу сторону как доля от 1 (0.003 = +0.30%), ниже -> закрытие NO_FOLLOW_THROUGH"
+      "_desc_min_favorable_move_ratio": "Минимальный пиковый ход в нашу сторону как доля от 1 (0.003 = +0.30%), ниже -> закрытие NO_FOLLOW_THROUGH",
+      "min_favorable_atr_multiplier": 0.35,
+      "_desc_min_favorable_atr_multiplier": "ATR-порог для раннего среза на check_after_sec: требуемый пик = max(min_favorable_move_ratio, mult * ATR / entry) (0.35)",
+      "mid_hold_check_sec": 300.0,
+      "_desc_mid_hold_check_sec": "Промежуточный контроль застрявшей сделки в секундах (300.0 = 5 мин): если нет профита -> выход NO_FOLLOW_THROUGH; null = выкл",
+      "mid_hold_min_profit_ratio": 0.002,
+      "_desc_mid_hold_min_profit_ratio": "Минимальный текущий профит к mid_hold_check_sec как доля от 1 (0.002 = +0.20%, ниже -> срез мёртвой позиции)"
     },
     "impulse_exhaustion": {
       "peak_stall_enabled": false,

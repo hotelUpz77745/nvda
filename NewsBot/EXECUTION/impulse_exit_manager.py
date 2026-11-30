@@ -55,15 +55,22 @@ class ImpulseExitManager:
             ):
                 return pos, ("BREAKEVEN_STOP" if pos.breakeven_locked else "STOP_LOSS")
 
-        # Обновляем пик цены, время пика и пиковый оборот @aggTrade
+        # Обновляем пик (MFE), худшую цену (MAE), время пика и пиковый оборот @aggTrade
         new_peak = pos.peak_price
         new_peak_ts = pos.peak_ts_ms if pos.peak_ts_ms is not None else pos.entry_ts_ms
-        if pos.side == "LONG" and current_price > new_peak:
-            new_peak = current_price
-            new_peak_ts = ts_ms
-        elif pos.side == "SHORT" and current_price < new_peak:
-            new_peak = current_price
-            new_peak_ts = ts_ms
+        new_worst = pos.worst_price if pos.worst_price is not None else pos.entry_price
+        if pos.side == "LONG":
+            if current_price > new_peak:
+                new_peak = current_price
+                new_peak_ts = ts_ms
+            if current_price < new_worst:
+                new_worst = current_price
+        else:
+            if current_price < new_peak:
+                new_peak = current_price
+                new_peak_ts = ts_ms
+            if current_price > new_worst:
+                new_worst = current_price
 
         new_peak_vol = pos.peak_volume_usd
         if current_volume_usd is not None and current_volume_usd > new_peak_vol:
@@ -107,6 +114,7 @@ class ImpulseExitManager:
                 breakeven_locked=be_locked,
                 trailing_active=trailing_active,
                 peak_volume_usd=new_peak_vol,
+                worst_price=new_worst,
             )
             if (
                 new_sl != pos.stop_loss
@@ -115,6 +123,7 @@ class ImpulseExitManager:
                 or be_locked != pos.breakeven_locked
                 or trailing_active != pos.trailing_active
                 or new_peak_vol != pos.peak_volume_usd
+                or new_worst != pos.worst_price
             )
             else pos
         )
@@ -134,12 +143,22 @@ class ImpulseExitManager:
             ):
                 return updated_pos, "TAKE_PROFIT"
 
-        # 6. Early No-Follow-Through (ранний срез мёртвой новости)
+        # 6. Early No-Follow-Through (ATR-адаптивный срез мёртвой новости + 5-мин контроль застрявшего минуса)
         nf_cfg = self.cfg.early_no_follow_through
         elapsed_sec = max(0.0, (ts_ms - updated_pos.entry_ts_ms) / 1000.0)
         if nf_cfg.enabled and elapsed_sec >= nf_cfg.check_after_sec:
-            if peak_profit_ratio < nf_cfg.min_favorable_move_ratio:
+            atr_ratio = (atr_val / pos.entry_price) if (atr_val > 0.0 and pos.entry_price > 0.0) else 0.0
+            req_move = max(nf_cfg.min_favorable_move_ratio, nf_cfg.min_favorable_atr_multiplier * atr_ratio)
+            if peak_profit_ratio < req_move:
                 return updated_pos, "NO_FOLLOW_THROUGH"
+        if (
+            nf_cfg.enabled
+            and nf_cfg.mid_hold_check_sec is not None
+            and not updated_pos.trailing_active
+            and elapsed_sec >= nf_cfg.mid_hold_check_sec
+            and cur_profit_ratio < nf_cfg.mid_hold_min_profit_ratio
+        ):
+            return updated_pos, "NO_FOLLOW_THROUGH"
 
         # 7. Impulse Exhaustion: застой пика цены (IMPULSE_STALL)
         ie_cfg = self.cfg.impulse_exhaustion

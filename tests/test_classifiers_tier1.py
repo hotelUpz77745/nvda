@@ -31,7 +31,10 @@ class TestClassifiersTier1(unittest.TestCase):
         return PrefilterMatch(ev, ("NVDAUSDT",), ("CEO",), hard_side, "hard_phrase:test" if hard_side else None, 1002)
 
     def test_factory_creates_rule_lexicon_and_scores_long_short_neutral(self) -> None:
-        hybrid_clf = ClassifierFactory.create(self.cfg)
+        primary_clf = ClassifierFactory.create(self.cfg)
+        self.assertIsInstance(primary_clf, FastApiLlmClassifier)
+
+        hybrid_clf = ClassifierFactory.create(dataclasses.replace(self.cfg, engine="hybrid"))
         self.assertIsInstance(hybrid_clf, HybridNewsClassifier)
 
         clf = ClassifierFactory.create(dataclasses.replace(self.cfg, engine="rule_lexicon"))

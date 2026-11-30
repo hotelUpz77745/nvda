@@ -54,7 +54,11 @@
       "reconnect_min_sec": 1.0,
       "reconnect_max_sec": 25.0,
       "allow_anonymous_free": true,
-      "_desc_allow_anonymous_free": "true = подключается к бесплатному публичному WS Tree News без ключа (если добавить бесплатный ключ от Discord в .env — автологин)"
+      "_desc_allow_anonymous_free": "true = подключается к бесплатному публичному WS Tree News без ключа (если добавить бесплатный ключ от Discord в .env — автологин)",
+      "ignore_sources": [
+        "Blogs"
+      ],
+      "_desc_ignore_sources": "Список под-источников TreeNews, отбрасываемых на входе (Blogs = статьи/рекапы с лагом написания + 5.1с)"
     },
     "synoptic": {
       "enabled": false,
@@ -287,9 +291,9 @@
           "notional_usd": 20.0
         },
         "risk_parity_atr": {
-          "risk_per_trade_usd": 25.0,
+          "risk_per_trade_usd": 10.0,
           "min_notional_usd": 20.0,
-          "max_notional_usd": 2000.0
+          "max_notional_usd": 500.0
         }
       },
       "symbols": [

@@ -35,6 +35,7 @@ def default_symbol_runtime(symbol: str, slot_id: str) -> Dict[str, Any]:
         "stop_loss": None,
         "take_profit": None,
         "peak_price": None,
+        "worst_price": None,
         "peak_ts_ms": None,
         "breakeven_locked": False,
         "trailing_active": False,
@@ -62,6 +63,7 @@ def position_to_runtime_dict(pos: OpenPosition, slot_id: str, now_ms: Optional[i
         "stop_loss": float(pos.stop_loss) if pos.stop_loss is not None else None,
         "take_profit": float(pos.take_profit) if pos.take_profit is not None else None,
         "peak_price": float(pos.peak_price),
+        "worst_price": float(pos.worst_price) if pos.worst_price is not None else float(pos.entry_price),
         "peak_ts_ms": int(pos.peak_ts_ms) if pos.peak_ts_ms is not None else int(pos.entry_ts_ms),
         "breakeven_locked": bool(pos.breakeven_locked),
         "trailing_active": bool(pos.trailing_active),
@@ -163,6 +165,9 @@ class NewsRuntimeStateStore:
                         peak_volume_usd=float(data["peak_volume_usd"]) if data.get("peak_volume_usd") is not None else 0.0,
                         entry_atr=float(data["entry_atr"]) if data.get("entry_atr") is not None else None,
                         source_title=str(data["source_title"]) if data.get("source_title") is not None else None,
+                        worst_price=(
+                            float(data["worst_price"]) if data.get("worst_price") is not None else entry_px
+                        ),
                     )
             except Exception as exc:
                 self.logger.warning(f"[{slot_id}] Corrupt runtime file {path.name} ({exc}); resetting")

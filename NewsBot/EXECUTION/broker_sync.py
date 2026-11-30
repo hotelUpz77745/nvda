@@ -69,6 +69,7 @@ class BinanceBrokerSyncHelper:
             peak_volume_usd=0.0,
             entry_atr=entry_atr,
             source_title=None,
+            worst_price=live_entry,
         )
 
     def finalize_external_manual_close(
@@ -172,6 +173,7 @@ class BinanceBrokerSyncHelper:
                     peak_volume_usd=cached.peak_volume_usd,
                     entry_atr=entry_atr,
                     source_title=cached.source_title,
+                    worst_price=cached.worst_price,
                 )
             else:
                 synced[sym] = self.build_adopted_position(sym, live_side, live_qty, live_entry, now_ms)
@@ -245,6 +247,7 @@ class BinanceBrokerSyncHelper:
                 peak_volume_usd=existing.peak_volume_usd,
                 entry_atr=existing.entry_atr,
                 source_title=existing.source_title,
+                worst_price=existing.worst_price,
             )
             b._persist_symbol(sym)
             if b.analytics is not None:
@@ -299,6 +302,7 @@ class BinanceBrokerSyncHelper:
                     peak_volume_usd=pos.peak_volume_usd,
                     entry_atr=pos.entry_atr,
                     source_title=pos.source_title,
+                    worst_price=pos.worst_price,
                 )
                 b._persist_symbol(sym)
                 summary["qty_synced"].append(sym)

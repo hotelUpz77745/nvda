@@ -39,10 +39,11 @@ def _fmt_feed(event: NewsEvent) -> str:
     return event.source
 
 
-def _fmt_headline_body(event: NewsEvent) -> str:
-    title = " ".join((event.title or "").split())[:140]
-    body = " ".join((event.body or "").split())[:180]
-    if body and body.lower() != title.lower() and not title.lower().startswith(body[:60].lower()):
+def _fmt_headline_body(event: NewsEvent, max_chars: int = 4000) -> str:
+    """Форматирует полный нормализованный заголовок и полное тело новости для глубокого переанализа логов."""
+    title = " ".join((event.title or "").split())[:max_chars]
+    body = " ".join((event.body or "").split())[:max_chars]
+    if body and body.lower() != title.lower() and not (title and body.lower() in title.lower()):
         return f'title="{title}" body="{body}"'
     return f'title="{title}"'
 
@@ -255,9 +256,23 @@ class NewsTradingOrchestrator:
             if guard_drop is not None:
                 return guard_drop
 
-            # 3. Tier-1 Semantic Classifier (hybrid | fast_api | rule_lexicon)
+            # 3. Tier-1 Semantic Classifier (fast_api | hybrid | rule_lexicon)
             t1_start = time.perf_counter()
-            verdict = await self.classifier.classify(match, primary_symbol)
+            try:
+                verdict = await self.classifier.classify(match, primary_symbol)
+            except Exception as exc:
+                t1_ms = (time.perf_counter() - t1_start) * 1000.0
+                self.logger.warning(
+                    f"[PIPE_T1_ERR] ev={ev_short} sym={primary_symbol} feed={feed_s} "
+                    f"t1={t1_ms:.1f}ms err={type(exc).__name__}: {str(exc)[:220]} | {txt_s}"
+                )
+                lat = LatencyVector(
+                    event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
+                    match.prefilter_ts_ms, self._now_ms_fn(),
+                )
+                return PipelineOutcome(
+                    event.event_id, "DROPPED_CLASSIFIER_ERR", primary_symbol, None, f"CLASSIFIER_ERR:{type(exc).__name__}", None, None, lat
+                )
             t1_ms = (time.perf_counter() - t1_start) * 1000.0
 
             has_next = (idx + 1) < len(candidates)
@@ -441,7 +456,7 @@ class NewsTradingOrchestrator:
             source_feed=event.source,
             hot_path_latency_ms=hot_ms,
             entry_atr=tpl.entry_atr,
-            source_title=event.title[:160],
+            source_title=" ".join((event.title or "").split())[:300],
         )
 
         # 7. Исполнение ВНЕ лока FSM (обычный вход либо ПАРАЛЛЕЛЬНЫЙ HEDGE-переворот!)

@@ -134,8 +134,8 @@ class TestRestAndLlmWarmup(unittest.TestCase):
             self.assertEqual(len(rows), 3)
             self.assertEqual(rows[0][0], "entry_utc")
             self.assertEqual(rows[0][-1], "headline")
-            self.assertEqual(len(rows[1]), 18)
-            self.assertEqual(len(rows[2]), 18)
+            self.assertEqual(len(rows[1]), 20)
+            self.assertEqual(len(rows[2]), 20)
             self.assertEqual(rows[2][-1], "WLFI USD1 depeg breaking headline")
 
 

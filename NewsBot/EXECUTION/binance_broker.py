@@ -189,6 +189,13 @@ class BinanceFuturesProdBroker(ExecutionBroker):
         if remove_from_map:
             self._persist_symbol(sym)
 
+        peak_px = max(pos.peak_price, exit_px) if pos.side == "LONG" else min(pos.peak_price, exit_px)
+        worst_base = pos.worst_price if pos.worst_price is not None else pos.entry_price
+        worst_px = min(worst_base, exit_px) if pos.side == "LONG" else max(worst_base, exit_px)
+        ep = max(1e-12, pos.entry_price)
+        mfe_pct = (((peak_px - ep) / ep) * 100.0) if pos.side == "LONG" else (((ep - peak_px) / ep) * 100.0)
+        mae_pct = (((worst_px - ep) / ep) * 100.0) if pos.side == "LONG" else (((ep - worst_px) / ep) * 100.0)
+
         trade = ClosedTrade(
             symbol=sym,
             side=pos.side,
@@ -206,13 +213,16 @@ class BinanceFuturesProdBroker(ExecutionBroker):
             source_event_id=pos.source_event_id,
             source_feed=pos.source_feed,
             source_title=pos.source_title,
+            mfe_pct=round(mfe_pct, 3),
+            mae_pct=round(mae_pct, 3),
         )
         if self.analytics is not None:
             self.analytics.record_closed_trade(trade, current_equity_usd=self.get_equity_usd())
         if self.on_trade_event is not None:
             self.on_trade_event(
                 f"📤 <b>CLOSE {sym} {pos.side}</b> ({reason})\n"
-                f"Вход: <code>{pos.entry_price:.6g}</code> → Выход: <code>{exit_px:.6g}</code>\n"
+                f"Вход: <code>{pos.entry_price:.6g}</code> → Выход: <code>{exit_px:.6g}</code> "
+                f"(MFE <code>{mfe_pct:+.2f}%</code> / MAE <code>{mae_pct:+.2f}%</code>)\n"
                 f"Net PnL: <b>${net:+.2f}</b> | Equity: <code>${self.get_equity_usd():,.2f}</code>"
             )
         return trade
@@ -243,6 +253,7 @@ class BinanceFuturesProdBroker(ExecutionBroker):
             peak_volume_usd=0.0,
             entry_atr=plan.entry_atr,
             source_title=plan.source_title,
+            worst_price=fill_px,
         )
         self.positions[sym] = pos
         self._persist_symbol(sym)

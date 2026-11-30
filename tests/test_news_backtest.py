@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import tempfile
 import unittest
 import zipfile
@@ -49,7 +50,11 @@ class TestNewsBacktest(unittest.TestCase):
     def test_agg_trades_backtester_dedup_cooldown_5layer_exit_and_report(self) -> None:
         bot_dir = ROOT_DIR / "NewsBot"
         app_cfg = StrictConfigLoader.read_json(bot_dir / "CFG" / "app.json")
-        passport = StrictConfigLoader.load_primary_slot_passport(bot_dir, app_cfg)
+        raw_passport = StrictConfigLoader.load_primary_slot_passport(bot_dir, app_cfg)
+        passport = dataclasses.replace(
+            raw_passport,
+            classifier=dataclasses.replace(raw_passport.classifier, engine="rule_lexicon"),
+        )
         spec_mgr = SpecManager.from_cache_file(bot_dir / "CACHE" / "specifications.json")
 
         t0 = 1_764_000_000_000

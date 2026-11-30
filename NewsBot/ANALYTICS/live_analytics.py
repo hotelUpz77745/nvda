@@ -205,6 +205,14 @@ class LiveAnalyticsManager:
         st["unrealized_pnl_usd"] = round(total_unr, 4)
         self._update_equity_extrema(current_equity_usd)
 
+    def update_live_equity(self, current_equity_usd: float) -> bool:
+        """Мгновенное (0 I/O) обновление плавающего PeakEq / MinEq / MaxDD на каждом тике game_loop."""
+        st = self.state
+        prev_peak = float(st["peak_equity_usd"])
+        prev_min = float(st["min_equity_usd"])
+        self._update_equity_extrema(current_equity_usd)
+        return float(st["peak_equity_usd"]) > prev_peak or float(st["min_equity_usd"]) < prev_min
+
     def _update_equity_extrema(self, current_equity_usd: float) -> None:
         st = self.state
         eq = max(0.0, float(current_equity_usd))
@@ -225,7 +233,7 @@ class LiveAnalyticsManager:
 
     _LEDGER_HEADER = [
         "entry_utc", "exit_utc", "symbol", "side", "qty", "entry_price", "exit_price",
-        "move_pct", "hold_sec", "gross_pnl_usd", "fees_usd", "net_pnl_usd",
+        "move_pct", "mfe_pct", "mae_pct", "hold_sec", "gross_pnl_usd", "fees_usd", "net_pnl_usd",
         "exit_reason", "source_feed", "source_event_id", "hot_path_ms", "equity_after_usd", "headline",
     ]
 
@@ -236,11 +244,18 @@ class LiveAnalyticsManager:
             rows = list(csv.reader(fh))
         if not rows or rows[0] == self._LEDGER_HEADER:
             return
-        if len(rows[0]) == 15 and rows[0][0] == "exit_utc":
+        migrated: Optional[List[List[str]]] = None
+        if len(rows[0]) == 18 and rows[0][0] == "entry_utc":
+            migrated = [self._LEDGER_HEADER]
+            for r in rows[1:]:
+                if len(r) == 18:
+                    migrated.append([*r[:8], "", "", *r[8:]])
+        elif len(rows[0]) == 15 and rows[0][0] == "exit_utc":
             migrated = [self._LEDGER_HEADER]
             for r in rows[1:]:
                 if len(r) == 15:
-                    migrated.append(["", *r[:14], "", r[14], ""])
+                    migrated.append(["", *r[:7], "", "", *r[7:14], "", r[14], ""])
+        if migrated is not None:
             with self.ledger_path.open("w", encoding="utf-8", newline="") as fh:
                 csv.writer(fh).writerows(migrated)
 
@@ -254,12 +269,14 @@ class LiveAnalyticsManager:
             entry_iso = datetime.fromtimestamp(trade.entry_ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             exit_iso = datetime.fromtimestamp(trade.exit_ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             hot_s = f"{trade.hot_path_latency_ms:.1f}" if trade.hot_path_latency_ms is not None else ""
-            head_s = " ".join((trade.source_title or "").split())[:160]
+            mfe_s = f"{trade.mfe_pct:+.2f}" if trade.mfe_pct is not None else ""
+            mae_s = f"{trade.mae_pct:+.2f}" if trade.mae_pct is not None else ""
+            head_s = " ".join((trade.source_title or "").split())[:240]
             w.writerow(
                 [
                     entry_iso, exit_iso, trade.symbol, trade.side, f"{trade.qty:.6g}",
                     f"{trade.entry_price:.6g}", f"{trade.exit_price:.6g}",
-                    f"{move_pct:+.2f}", f"{hold_sec:.1f}",
+                    f"{move_pct:+.2f}", mfe_s, mae_s, f"{hold_sec:.1f}",
                     f"{trade.gross_pnl_usd:+.4f}", f"{trade.fees_usd:.4f}", f"{trade.net_pnl_usd:+.4f}",
                     trade.exit_reason, trade.source_feed or "", trade.source_event_id or "",
                     hot_s, f"{eq_after:.2f}", head_s,
@@ -272,7 +289,7 @@ class LiveAnalyticsManager:
         lines = [
             f"=== NewsImpulse Analytics [{st['mode']}] {st['strategy_id']} ===",
             f"Start: ${st['start_balance_usd']:,.2f} | Equity: ${st['current_equity_usd']:,.2f} | Net PnL: ${st['net_pnl_usd']:+,.2f} ({st['roi_pct']:+.2f}%)",
-            f"MaxDD: {st['max_drawdown_pct']:.2f}% (${st['max_drawdown_usd']:,.2f}) | MinEq: ${st['min_equity_usd']:,.2f}",
+            f"MaxDD: {st['max_drawdown_pct']:.2f}% (${st['max_drawdown_usd']:,.2f}) | PeakEq: ${st['peak_equity_usd']:,.2f} | MinEq: ${st['min_equity_usd']:,.2f}",
             f"Trades: {st['trades_total']} | WR: {st['winrate_pct']:.1f}% | PF: {st['profit_factor']:.2f} | Fees: -${abs(st['total_fees_usd']):,.2f}",
             f"Hold (sec): min={st['hold_min_sec']} avg={st['hold_avg_sec']} max={st['hold_max_sec']}",
             f"Exit reasons: {st['exit_reasons']}",

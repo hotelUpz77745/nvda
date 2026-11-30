@@ -201,6 +201,7 @@ class OpenPosition:
     peak_volume_usd: float = 0.0
     entry_atr: Optional[float] = None
     source_title: Optional[str] = None
+    worst_price: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +225,8 @@ class ClosedTrade:
     source_feed: Optional[str] = None
     hot_path_latency_ms: Optional[float] = None
     source_title: Optional[str] = None
+    mfe_pct: Optional[float] = None
+    mae_pct: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -164,6 +164,9 @@ class EarlyNoFollowConfig:
     enabled: bool
     check_after_sec: float
     min_favorable_move_ratio: float
+    min_favorable_atr_multiplier: float = 0.0
+    mid_hold_check_sec: Optional[float] = None
+    mid_hold_min_profit_ratio: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,6 +453,11 @@ class StrictConfigLoader:
                 enabled=bool(nf_raw["enabled"]),
                 check_after_sec=float(nf_raw["check_after_sec"]),
                 min_favorable_move_ratio=float(nf_raw["min_favorable_move_ratio"]),
+                min_favorable_atr_multiplier=float(nf_raw["min_favorable_atr_multiplier"]),
+                mid_hold_check_sec=(
+                    float(nf_raw["mid_hold_check_sec"]) if nf_raw["mid_hold_check_sec"] is not None else None
+                ),
+                mid_hold_min_profit_ratio=float(nf_raw["mid_hold_min_profit_ratio"]),
             ),
             impulse_exhaustion=ImpulseExhaustionConfig(
                 peak_stall_enabled=bool(ie_raw["peak_stall_enabled"]),

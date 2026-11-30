@@ -19,11 +19,45 @@ except ImportError:  # pragma: no cover
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
 _PUBLISHER_SUFFIX_RE = re.compile(r"\s+(?:-|–|—|\|)\s+[^-–—|]{2,40}$")
+_TWITTER_HANDLE_TITLE_RE = re.compile(r"^.{1,80}\(@[A-Za-z0-9_]{1,32}\)$")
+_WIRE_PREFIX_RE = re.compile(
+    r"^(?:[\W_]*?(?:just\s+in|breaking|urgent|alert|update|the\s+block|bloomberg|reuters|wsj|cnbc|unchained|forbes|fortune|semafor|thehill\.com|washingtonpost|techcrunch|wublockchain)\s*[:\-–—]\s*"
+    r"|\$[a-z]{2,6}\s*[-–—:]\s*)+",
+    re.IGNORECASE,
+)
+_COMPACT_NUM_SUFFIX_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*([mb])\b", re.IGNORECASE)
+_THOUSANDS_COMMA_RE = re.compile(r"(\d),(\d{3})\b")
+_CANON_TOKEN_MAP: Dict[str, str] = {
+    "btc": "bitcoin",
+    "eth": "ethereum",
+    "buys": "buy",
+    "bought": "buy",
+    "buying": "buy",
+    "purchases": "buy",
+    "purchased": "buy",
+    "acquired": "buy",
+    "acquires": "buy",
+    "adds": "buy",
+    "sells": "sell",
+    "sold": "sell",
+    "selling": "sell",
+    "dumps": "sell",
+    "dumped": "sell",
+}
+_CONFLICTING_ACTION_PAIRS = (
+    ({"buy"}, {"sell"}),
+    ({"ban", "bans", "banned", "impose", "imposes", "imposed"}, {"lift", "lifts", "lifted", "pause", "pauses", "paused"}),
+    ({"resign", "resigns", "resigned", "fired", "ousted"}, {"reinstate", "reinstates", "reinstated", "returns", "returned"}),
+    ({"approve", "approves", "approved"}, {"reject", "rejects", "rejected"}),
+    ({"sue", "sues", "sued", "indicted"}, {"dismiss", "dismisses", "dismissed", "drops", "dropped", "cleared"}),
+    ({"cut", "cuts"}, {"raise", "raises", "raised", "hike", "hikes"}),
+)
 _STOP_WORDS = frozenset(
     {
         "the", "and", "for", "with", "that", "this", "from", "into", "over", "after",
         "amid", "news", "breaking", "urgent", "report", "says", "said", "will", "have",
         "has", "been", "were", "about", "stock", "shares", "price", "market", "today",
+        "worth", "another", "just", "per",
     }
 )
 
@@ -79,9 +113,33 @@ class EventDeduplicator:
     @classmethod
     def normalize_text(cls, text: str) -> str:
         cleaned = cls.strip_publisher_suffix(text)
+        cleaned = _WIRE_PREFIX_RE.sub("", cleaned).strip()
+        cleaned = _THOUSANDS_COMMA_RE.sub(r"\1\2", cleaned)
+        cleaned = _COMPACT_NUM_SUFFIX_RE.sub(
+            lambda m: f"{m.group(1)} {'million' if m.group(2).lower() == 'm' else 'billion'}",
+            cleaned,
+        )
         lowered = cleaned.lower()
         stripped = _NON_ALNUM_RE.sub(" ", lowered)
-        return _WS_RE.sub(" ", stripped).strip()
+        tokens = [_CANON_TOKEN_MAP.get(tok, tok) for tok in _WS_RE.sub(" ", stripped).strip().split()]
+        return " ".join(tokens)
+
+    @staticmethod
+    def _effective_headline(event: NewsEvent) -> str:
+        title = (event.title or "").strip()
+        body = (event.body or "").strip()
+        if body and (not title or _TWITTER_HANDLE_TITLE_RE.match(title)):
+            return body[:300]
+        return title or body[:300]
+
+    @staticmethod
+    def _has_conflicting_action(a_text: str, b_text: str) -> bool:
+        a_toks = set(a_text.split())
+        b_toks = set(b_text.split())
+        for left_set, right_set in _CONFLICTING_ACTION_PAIRS:
+            if (a_toks & left_set and b_toks & right_set) or (a_toks & right_set and b_toks & left_set):
+                return True
+        return False
 
     @classmethod
     def build_semantic_topic_key(cls, title: str) -> Optional[str]:
@@ -102,10 +160,11 @@ class EventDeduplicator:
             norm_url = self.normalize_url(event.url)
             if norm_url:
                 keys.append(f"url:{self._blake_hex(norm_url)}")
-        clean_title = self.normalize_text(event.title or event.body)
+        raw_head = self._effective_headline(event)
+        clean_title = self.normalize_text(raw_head)
         if clean_title:
             keys.append(f"ttl:{self._blake_hex(clean_title)}")
-        topic_key = self.build_semantic_topic_key(event.title or event.body)
+        topic_key = self.build_semantic_topic_key(raw_head)
         if topic_key:
             keys.append(f"sem:{self._blake_hex(topic_key)}")
         return keys
@@ -128,6 +187,8 @@ class EventDeduplicator:
         for prev_title, ts in reversed(self._recent_titles):
             if ts < cutoff:
                 continue
+            if self._has_conflicting_action(clean_title, prev_title):
+                continue
             if float(_rf_fuzz.token_set_ratio(clean_title, prev_title)) >= self.fuzzy_threshold_pct:
                 return True
         return False
@@ -149,7 +210,7 @@ class EventDeduplicator:
                 self.total_duplicates += 1
                 return True
 
-        clean_title = self.normalize_text(event.title or event.body)
+        clean_title = self.normalize_text(self._effective_headline(event))
         # Официальные SEC 8-K не отсекаем нечётким матчингом (они могут уточнять форму 8-K по тому же тикеру)
         if event.sec_form_type != "8-K" and self._is_fuzzy_duplicate(clean_title, now_mono):
             self.total_duplicates += 1

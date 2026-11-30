@@ -174,9 +174,11 @@ class TestIngestionAndDedup(unittest.TestCase):
                 "reconnect_min_sec": 1.0,
                 "reconnect_max_sec": 25.0,
                 "allow_anonymous_free": True,
+                "ignore_sources": ["Blogs"],
             }
         )
         self.assertTrue(tree_cfg.allow_anonymous_free)
+        self.assertEqual(tree_cfg.ignore_sources, ("blogs",))
         rss_cfg = RssPollerConfig(True, 20.0, 8.0, 10, (RssFeedEndpoint("prnewswire", "https://example.com/rss"),))
         poller = FreeRssMultiPollerFeed(rss_cfg, xml_fetcher=lambda _u: sample_rss)
         got = []

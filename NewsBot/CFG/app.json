@@ -65,7 +65,11 @@
       "reconnect_min_sec": 1.0,
       "reconnect_max_sec": 25.0,
       "allow_anonymous_free": false,
-      "_desc_allow_anonymous_free": "false = в PROD требуется реальный TREE_NEWS_API_KEY; true = разрешить бесплатный публичный WS без ключа (для PAPER)"
+      "_desc_allow_anonymous_free": "false = в PROD требуется реальный TREE_NEWS_API_KEY; true = разрешить бесплатный публичный WS без ключа (для PAPER)",
+      "ignore_sources": [
+        "Blogs"
+      ],
+      "_desc_ignore_sources": "Список под-источников TreeNews, отбрасываемых на входе (Blogs = статьи/рекапы с лагом написания + 5.1с)"
     },
     "synoptic": {
       "enabled": false,

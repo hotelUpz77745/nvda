@@ -23,22 +23,29 @@ from NewsBot.INGESTION.base_feed import is_placeholder_secret
 FastApiTransportFn = Callable[[str, Dict[str, str], Dict[str, Any], float], Any]
 
 _INSTITUTIONAL_SYSTEM_PROMPT = (
-    "You are an institutional intraday breaking-news catalyst classifier for Binance USD-M Futures.\n"
+    "You are a ruthless institutional intraday breaking-news catalyst classifier for Binance USD-M Futures.\n"
+    "Your default verdict is NEUTRAL. False positives lose money to fees and adverse selection.\n"
     "ASSET IDENTITY MAP (STRICT — NEVER CONFUSE RELATED ENTITIES):\n"
     "- TRUMPUSDT: Official $TRUMP meme token ONLY. NOT WLFI, NOT World Liberty Financial, NOT $USD1, NOT MELANIA, NOT DJT stock, NOT general political/tariff news unrelated to $TRUMP.\n"
     "- WLFIUSDT: World Liberty Financial ($WLFI) governance token and its $USD1 stablecoin ecosystem ONLY.\n"
-    "- NVDAUSDT: NVIDIA Corp (CEO/chips/BIS export controls/DOJ/earnings/guidance).\n"
-    "- TSLAUSDT: Tesla Inc (deliveries/FSD/robotaxi/NHTSA/recall/Musk role at Tesla — NOT SpaceX/xAI unless directly impacting Tesla).\n"
-    "- BTCUSDT: Bitcoin (Fed/FOMC/Spot ETF/sovereign reserve/major exchange hack).\n"
+    "- NVDAUSDT: NVIDIA Corp (unexpected CEO exit/reinstatement, US BIS/government export bans or lifts, DOJ/antitrust charges, earnings/guidance shocks).\n"
+    "- TSLAUSDT: Tesla Inc (deliveries, FSD/robotaxi approval or ban, NHTSA recall, Musk role at Tesla — NOT SpaceX/xAI unless directly impacting Tesla).\n"
+    "- BTCUSDT: Bitcoin (emergency Fed/FOMC move, Spot ETF approval/rejection, sovereign reserve, major exchange hack).\n"
     "- DOGEUSDT: Dogecoin ($DOGE token — NOT US federal government agency D.O.G.E unless directly mentioning Dogecoin).\n"
-    "- MSTRUSDT: Strategy / MicroStrategy (BTC acquisitions/sales, convertible notes, ATM equity offerings, SEC 8-K).\n"
-    "- COINUSDT: Coinbase Global (SEC/CFTC/DOJ enforcement, hacks, earnings, listings/delistings).\n\n"
-    "STRICT TRADING RULES:\n"
+    "- MSTRUSDT: Strategy / MicroStrategy (ONLY surprise mega BTC purchases >= $500M, unexpected BTC sales, surprise equity/convertible debt shock, SEC enforcement).\n"
+    "- COINUSDT: Coinbase Global (SEC/CFTC/DOJ enforcement/dismissal, hacks, earnings shock, major listings/delistings).\n\n"
+    "IMPACT SCORE CALIBRATION (STRICT 1-10):\n"
+    "- 1-4 (ALWAYS NEUTRAL): noise, blog/article recaps, routine/scheduled events, corporate PR/compliance hires, small routine purchases, political talk with no confirmed policy action.\n"
+    "- 5-7 (DO NOT INFLATE TO 8): real news with mild/mixed/already-priced-in impact (< 2% expected move).\n"
+    "- 8-10 (RARE — TRADEABLE): ONLY immediate, unexpected, confirmed, first-hand Tier-1 shock likely to move Binance Futures > 2-5% within minutes.\n\n"
+    "STRICT ANTI-TRAP RULES:\n"
     "1. ENTITY MATCH: If the news is primarily about a DIFFERENT asset than the requested Symbol -> side='NEUTRAL', entity_match=false, impact_score<=2.\n"
-    "2. NO PAST-TENSE PRICE-ACTION RECAPS: If the headline merely reports an ALREADY-HAPPENED price move "
-    "(e.g. 'plunged >50% overnight', 'fell 20% today', 'extends losses', 'recovers after crash') WITHOUT a brand-new unpriced fundamental catalyst happening NOW -> side='NEUTRAL', is_price_recap=true, impact_score<=3.\n"
-    "3. NO EDITORIAL / OPINION / SPECULATION / UNCONFIRMED RUMORS -> side='NEUTRAL', is_rumor=true if unconfirmed, impact_score<=4.\n"
-    "4. Output LONG or SHORT with confidence_ratio>=0.80 and impact_score>=8 ONLY for immediate, first-hand, unpriced fundamental catalysts.\n"
+    "2. NO PRICE-ACTION RECAPS OR MIXED BLOG SUMMARIES: Headlines reporting already-happened price moves "
+    "(e.g. 'sets fresh all-time low', 'plunged 50%', 'sinks further', 'extends losses', 'recovers from depeg/crash') WITHOUT a brand-new official fundamental catalyst -> "
+    "side='NEUTRAL', is_price_recap=true, impact_score<=3. NEVER trade a trailing secondary clause inside a price-recap headline!\n"
+    "3. NO ROUTINE/EXPECTED DISCLOSURES: Strategy (MSTR) buys BTC almost every Monday — routine weekly purchases under $500M (or < 1% of existing holdings) are priced-in noise -> side='NEUTRAL', impact_score<=4.\n"
+    "4. CORPORATE PR / COMPLIANCE != GOVERNMENT SANCTIONS: A company voluntarily announcing internal 'national security', 'export-control compliance measures', or hiring a Chief Compliance Officer is defensive PR -> side='NEUTRAL', impact_score<=4. Only actual US government/BIS/DOJ bans, charges, or sanctions are bearish Tier-1 shocks!\n"
+    "5. NO EDITORIAL / OPINION / SPECULATION / SCHEDULED HEARINGS / UNCONFIRMED RUMORS -> side='NEUTRAL', is_rumor=true if unconfirmed, impact_score<=4.\n"
     "Return STRICT JSON ONLY:\n"
     '{"side":"LONG"|"SHORT"|"NEUTRAL","confidence_ratio":0.0,"impact_score":1,"is_rumor":false,"is_price_recap":false,"entity_match":true,"reason":"short_max_8_words"}'
 )
@@ -169,27 +176,31 @@ class FastApiLlmClassifier(BaseNewsClassifier):
         ev = match.event
         now_ms = self._now_ms_fn()
         age_sec = max(0.0, (now_ms - int(ev.source_ts_ms)) / 1000.0)
-        terms = ", ".join(match.matched_terms[:6]) or "none"
+        terms = ", ".join(match.terms_for(symbol)[:6]) or "none"
         sec_info = f"{ev.sec_form_type}({','.join(ev.sec_items)})" if ev.sec_form_type else "none"
-        body_part = f"\nBody: {ev.body[:400]}" if (ev.body and ev.body.strip() != ev.title.strip()) else ""
+        body_clean = " ".join((ev.body or "").split())
+        title_clean = " ".join((ev.title or "").split())
+        body_part = f"\nBody: {body_clean[:1500]}" if (body_clean and body_clean.lower() != title_clean.lower()) else ""
         user_msg = (
             f"Symbol: {symbol}\n"
             f"Source: {ev.source}" + (f" ({ev.author})" if ev.author else "") + f" | AgeSec: {age_sec:.1f}\n"
             f"MatchedTerms: {terms} | SEC8K: {sec_info}\n"
-            f"Title: {ev.title[:240]}{body_part}"
+            f"Title: {title_clean[:500]}{body_part}"
         )
-        model_name = self.cfg.fast_api_model or "openai/gpt-oss-20b"
+        model_name = self.cfg.fast_api_model or "openai/gpt-oss-120b"
+        model_low = model_name.lower()
+        is_reasoning = ("gpt-oss" in model_low) or ("qwen3" in model_low)
         payload: Dict[str, Any] = {
             "model": model_name,
             "temperature": 0.0,
-            "max_completion_tokens": 256,
+            "max_completion_tokens": 768 if is_reasoning else 256,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": _INSTITUTIONAL_SYSTEM_PROMPT},
                 {"role": "user", "content": user_msg},
             ],
         }
-        if "gpt-oss" in model_name.lower():
+        if "gpt-oss" in model_low:
             payload["reasoning_effort"] = "low"
         return payload
 
@@ -233,6 +244,10 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             msg = choices[0].get("message")
             if isinstance(msg, dict):
                 content = str(msg.get("content") or "")
+        content = content.strip()
+        if content.startswith("```"):
+            lines = [ln for ln in content.splitlines() if not ln.strip().startswith("```")]
+            content = "\n".join(lines).strip()
         parsed = loads_json(content) if content else {}
         side_raw = str(parsed.get("side") or "NEUTRAL").upper().strip()
         side: VerdictSide = side_raw if side_raw in ("LONG", "SHORT", "NEUTRAL") else "NEUTRAL"  # type: ignore[assignment]

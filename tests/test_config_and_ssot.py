@@ -44,8 +44,8 @@ class TestConfigAndSSOT(unittest.TestCase):
         self.assertNotIn("dry_run", prod_app["binance_futures"])
         self.assertEqual(prod_passport.passport_tier, "PROD_AI")
         self.assertEqual(paper_passport.passport_tier, "PROD_AI")
-        self.assertEqual(prod_passport.classifier.engine, "hybrid")
-        self.assertEqual(paper_passport.classifier.engine, "hybrid")
+        self.assertEqual(prod_passport.classifier.engine, "fast_api")
+        self.assertEqual(paper_passport.classifier.engine, "fast_api")
 
     def test_ssot_violation_rejected(self) -> None:
         prod_app = StrictConfigLoader.read_json(ROOT_DIR / "NewsBot" / "CFG" / "app.json")

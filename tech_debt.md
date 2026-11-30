@@ -167,13 +167,27 @@ python -m unittest discover -s tests -v
   5. **Максимально сканируемые логи:** `[PIPE_T0]` теперь выводит `syms=[...]` и `hard=...`, `[PIPE_T1]` — явный тег решения `dec=PASS_T1|DROP_NEUTRAL|DROP_RUMOR|DROP_LOW_SCORE|FALLBACK_NEXT(...)`.
   6. Добавлен сервис очистки кэша `clean_cache.py` / `clear_cache.py` (по образцу `HRON_3`, с защитой `*.session*`, `specifications.json` и `agg_trades/`).
 
+### ADR-011: Пост-мортем понедельника v4.3 (чистый `fast_api` + `openai/gpt-oss-120b`, полные тела в логах, `TreeNews` `Blogs`/Twitter-дедуп, ATR-`NO_FOLLOW_THROUGH`, плавающий `PeakEq` и `MFE`/`MAE`)
+- **Проблемы, вскрытые боевым прогоном понедельника (`recent_tail_1000 (42).log`, 3 сделки `-\$11.61`, комиссии `-\$4.60`, `fast=0/ai=9`):**
+  1. **Переоценка `openai/gpt-oss-20b` + `HTTP 400` на `max_completion_tokens=256`:** все 3 входа принял ИИ, штампуя `conf=0.92, imp=9` на блог-рекап (`UNCHAINED` про ATL `WLFIUSDT`), рутинную еженедельную покупку `MSTR` (`\$71.5M` = `0.11%` портфеля) и добровольный PR-комплаенс `NVDA` (наём Chief Compliance Officer != санкции BIS); на `MSTR: [PDF] Strategy Form 8-K` модель исчерпала 256 токенов до вывода JSON (`json_validate_failed`).
+  2. **Баг `TreeNews` Twitter handle-as-title + шум `Blogs` (`11/11` статей за 40ч — 0 альфы):** для твитов `TreeNews` клал `"The Block (@TheBlockCo)"` в `title`, а текст — в `body`. `EventDeduplicator` хэшировал только `title`, из-за чего перепечатка `The Block` (+5.5 мин) пробила дедуп, а 2 разные новости от одного аккаунта за час могли коллидировать на одном хэше.
+  3. **Комиссионный слив на сайзе `\$2,000` (2x депо):** на маловолатильных `NVDA`/`MSTR` круг комиссий + проскальзывания сжигал `\$3.20` на каждой мёртвой сделке (`63%` всего убытка).
+  4. **Пробел выхода `NO_FOLLOW_THROUGH` и телеметрии:** фиксированные `+0.30%` на `WLFI` (`ATR ~2.1%`) отключались шумом стакана, доводя сделку до `MAX_HOLD_TIMEOUT=900s` (`-\$7.86`); в аналитике не обновлялся плавающий `PeakEq` в `game_loop`, не фиксировались `MFE`/`MAE`, а логи резали тело новости на 180 символах.
+- **Решение:**
+  1. **Чистый ИИ (`engine: "fast_api"`) в `impulse_prod_ai_v1.json` + `openai/gpt-oss-120b` (`max_completion_tokens=768`, `reasoning_effort="low"`, `timeout=4.5s`):** жёсткая шкала `impact_score 1..10`, явные анти-ловушки (рутинные покупки `MSTR < \$500M`, корпоративный PR/комплаенс != санкции правительства, запрет торговли хвостом price-recap заголовка), изолированная обработка ошибок `[PIPE_T1_ERR]` без обрыва WS-фидов. Живой прогон на 7 контрольных кейсах (все 3 ловушки + HTTP 400 кейс + 3 реальных шока): **`7/7` точных попаданий (`373–674 мс`)**.
+  2. **Полные тела новостей в логах и LLM:** `_fmt_headline_body` выводит полный нормализованный `title` и `body` (предохранитель `4000` символов), LLM получает `title[:500]` + `body[:1500]`.
+  3. **`TreeNewsWsFeed` + `EventDeduplicator`:** добавлен строгий конфиг `ignore_sources: ["Blogs"]` (`NewsBot`/`NewsPaper` `app.json`), авто-подъём текста твита из `body` в `title` при `Name (@handle)`, очистка wire-префиксов (`JUST IN:`, `THE BLOCK:`, `$TICKER -`), безопасная канонизация и защита от коллизии противоположных действий (`buy` vs `sell`, `ban` vs `lift`).
+  4. **ATR-адаптивный `NO_FOLLOW_THROUGH` + 5-мин срез + `MFE`/`MAE`:** `min_favorable_atr_multiplier = 0.35`, `mid_hold_check_sec = 300.0` (`min_profit = +0.20%`); `worst_price` в `OpenPosition`, `mfe_pct`/`mae_pct` в `ClosedTrade`, логах закрытия, TG-алертах и 20-колоночном CSV-леджере (с авто-миграцией 18/15-колоночных файлов).
+  5. **Непрерывный плавающий `PeakEq` (`game_loop` 20 Гц, 0 I/O на тик):** `LiveAnalyticsManager.update_live_equity()` обновляет `peak_equity_usd` / `min_equity_usd` / `max_drawdown_*` по живым котировкам (throttled flush >= 5с при новом экстремуме) и выводит `PeakEq` в Telegram `📊 Analytics`, панели статуса и `summary_*.txt`.
+  6. **Дисциплина сайза Paper (`NewsPaper/CFG/app.json`):** `risk_per_trade_usd = 10.0`, `max_notional_usd = 500.0` (снижение комиссионной нагрузки на пустых входах в 4 раза).
+
 ---
 
 ## Текущий статус прогресса разработки (`2026-11-30`)
 
-- **Архитектура и качество кода:** `109` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]` (`max=demo_news_parser.py`, `553` строки), юнит-тесты **`72/72 OK`**.
-- **Бумажный контур (`NewsPaper`):** работает в Токио (`7/7` тикеров, `5/5` фидов, `0` ошибок за первые 24ч, `Equity=\$1,000.00`, Groq TLS `162 мс` / `380–673 мс`); готов точечный патч v4.2 перед открытием рынка в понедельник.
+- **Архитектура и качество кода:** `113` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]` (`max=demo_news_parser.py`, `553` строки), юнит-тесты **`78/78 OK`**, живой бенчмарк `openai/gpt-oss-120b` **`7/7`**.
+- **Бумажный контур (`NewsPaper`):** v4.2 (`8801767`) накатан на Токио VPS; подготовлен точечный патч **v4.3** поверх `8801767` (чистый `fast_api` + `120b`, фильтр `Blogs`, Twitter-дедуп, ATR-выходы, плавающий `PeakEq`, `MFE`/`MAE`, полные тела в логах и сниженный сайз `\$10/\$500`).
 - **Следующий этап:**
-  1. Накатить патч v4.2 точечно на Токио VPS и перезапустить `news_paper.service` перед сессией понедельника.
-  2. Собрать и разобрать статистику рабочей недели (Пн–Пт) по `[PIPE_T0]/[PIPE_T1]/[PIPE_GATE]/[FSM]` и CSV-леджеру `trades_ledger_news_impulse_paper.csv`.
-  3. По итогам чистого прогона на бумаге — переходить к запуску боевого `news_bot.service` (`HEDGE Mode`, старт с `fixed \$20` -> `risk_parity_atr`).
+  1. Накатить патч **v4.3** точечно на Токио VPS (`git fetch && git checkout origin/master -- ...`), проверить `--check` и перезапустить `news_paper.service` (при желании сбросить бумажный счёт в `$1,000.00` через `clean_cache.py --target paper -y`).
+  2. Снять чистую статистику будней (Пн–Пт) с полными телами новостей, `PeakEq` и `MFE`/`MAE` в леджере.
+  3. По итогам стабильного плюсового прогона на бумаге — переходить к запуску боевого `news_bot.service` (`HEDGE Mode`).

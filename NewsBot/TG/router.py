@@ -88,8 +88,10 @@ class NewsTelegramRouter:
                 f"🎯 <b>Слот #1:</b> <code>{slot.slot_id}</code> "
                 f"[<code>{slot.passport.passport_tier}</code> | <code>{slot.passport.classifier.engine}</code>{ai_info}]"
             )
+            peak_eq = max(float(slot.analytics.state.get("peak_equity_usd", eq)), eq)
             lines.append(
-                f"Equity: <b>${eq:,.2f}</b> | Открыто: <b>{len(open_pos)}/{slot.passport.capital.max_open_positions}</b>"
+                f"Equity: <b>${eq:,.2f}</b> (Peak: <code>${peak_eq:,.2f}</code>) | "
+                f"Открыто: <b>{len(open_pos)}/{slot.passport.capital.max_open_positions}</b>"
             )
             lines.append(
                 f"HotPath: seen=<code>{st['events_seen']}</code> → T0=<code>{st['tier0_passed']}</code> "
@@ -133,8 +135,8 @@ class NewsTelegramRouter:
             f"━━━━━━━━━━━━━━━━━━\n"
             f"Старт: <code>${st['start_balance_usd']:,.2f}</code> → Equity: <b>${st['current_equity_usd']:,.2f}</b>\n"
             f"Net PnL: <b>${st['net_pnl_usd']:+,.2f}</b> (<b>{st['roi_pct']:+.2f}%</b>)\n"
-            f"MaxDD: <code>{st['max_drawdown_pct']:.2f}%</code> (<code>${st['max_drawdown_usd']:,.2f}</code>) | "
-            f"MinEq: <code>${st['min_equity_usd']:,.2f}</code>\n"
+            f"MaxDD: <code>{st['max_drawdown_pct']:.2f}%</code> (<code>${st['max_drawdown_usd']:,.2f}</code>)\n"
+            f"PeakEq: <code>${st['peak_equity_usd']:,.2f}</code> | MinEq: <code>${st['min_equity_usd']:,.2f}</code>\n"
             f"Сделок: <b>{st['trades_total']}</b> | WR: <b>{st['winrate_pct']:.1f}%</b> | PF: <b>{st['profit_factor']:.2f}</b>\n"
             f"Комиссии: <code>-${abs(st['total_fees_usd']):,.2f}</code>\n"
             f"Удержание (сек): min <code>{hold_min}</code> / avg <code>{st['hold_avg_sec']}</code> / max <code>{st['hold_max_sec']}</code>\n"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import unittest
 from pathlib import Path
 
@@ -17,7 +18,11 @@ class TestDemoNewsParser(unittest.TestCase):
     def test_reference_scenarios_detect_huang_exit_rumor_and_return(self) -> None:
         bot_dir = ROOT_DIR / "NewsBot"
         app_cfg = StrictConfigLoader.read_json(bot_dir / "CFG" / "app.json")
-        passport = StrictConfigLoader.load_primary_slot_passport(bot_dir, app_cfg)
+        raw_passport = StrictConfigLoader.load_primary_slot_passport(bot_dir, app_cfg)
+        passport = dataclasses.replace(
+            raw_passport,
+            classifier=dataclasses.replace(raw_passport.classifier, engine="rule_lexicon"),
+        )
 
         events = HistoricalNewsFetcher.build_reference_scenarios()
         runner = NewsPipelineDemoRunner(
