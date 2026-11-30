@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import html
 import os
 import random
+import re
 import socket
 import time
 from dataclasses import dataclass
@@ -19,6 +21,29 @@ from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.fast_json import loads_json
 from NewsBot.CORE.models import NewsEvent
 from NewsBot.INGESTION.base_feed import BaseNewsFeed, NewsCallbackFn, is_placeholder_secret
+
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_SPACES_RE = re.compile(r"[ \t]+")
+
+
+def _clean_synoptic_title_body(raw_title: str, raw_body: str) -> Tuple[str, str]:
+    """Очищает HTML (<br>, entities) и при пустом title извлекает 1-ю строку body в title (для VADER/CSV/TG)."""
+    def _clean_block(s: str) -> str:
+        t = html.unescape(_BR_RE.sub("\n", s or ""))
+        t = _HTML_TAG_RE.sub(" ", t)
+        return "\n".join(_SPACES_RE.sub(" ", ln).strip() for ln in t.splitlines() if ln.strip())
+
+    title_c = _clean_block(raw_title).replace("\n", " ").strip()
+    body_c = _clean_block(raw_body)
+    if not title_c and body_c:
+        lines = body_c.splitlines()
+        title_c = lines[0][:180].strip()
+        rest = " ".join(lines[1:]).strip()
+        body_c = rest[:600] if rest else ""
+    else:
+        body_c = body_c.replace("\n", " ").strip()[:600]
+    return title_c[:180], body_c
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +105,9 @@ class SynopticWsFeed(BaseNewsFeed):
         if not isinstance(payload, dict):
             return None
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-        title = str(data.get("title") or data.get("headline") or "").strip()
-        body = str(data.get("text") or data.get("body") or data.get("content") or "").strip()
+        raw_title = str(data.get("title") or data.get("headline") or "").strip()
+        raw_body = str(data.get("text") or data.get("body") or data.get("content") or "").strip()
+        title, body = _clean_synoptic_title_body(raw_title, raw_body)
         if not title and not body:
             return None
         now_ms = int(recv_ts_ms) if recv_ts_ms is not None else int(time.time() * 1000)
@@ -136,7 +162,6 @@ class SynopticWsFeed(BaseNewsFeed):
                         headers={"x-api-key": self.api_key},
                         autoping=True,
                         heartbeat=self.cfg.ping_sec,
-                        receive_timeout=self.cfg.ping_sec * 3.0,
                         max_msg_size=0,
                     ) as ws:
                         self._connected = True

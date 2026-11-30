@@ -50,7 +50,8 @@
         "Blackwell",
         "DOJ",
         "antitrust",
-        "acquisition"
+        "acquisition",
+        "steps down"
       ],
       "negation_terms": [
         "rumor",
@@ -133,7 +134,8 @@
         "MELANIA",
         "DJT",
         "Trump Media",
-        "TMTG"
+        "TMTG",
+        "WLF"
       ]
     },
     "WLFIUSDT": {
@@ -143,7 +145,8 @@
         "World Liberty",
         "World Liberty Financial",
         "USD1",
-        ""
+        "",
+        "WLF"
       ],
       "sec_cik": null,
       "high_priority_terms": [
@@ -584,8 +587,8 @@
     "_desc_no_follow_cooldown_sec": "Кулдаун по (symbol, side) после выхода NO_FOLLOW_THROUGH в секундах (3600.0 = 60 мин; рынок проигнорировал историю)",
     "stop_loss_cooldown_sec": 1800.0,
     "_desc_stop_loss_cooldown_sec": "Кулдаун по (symbol, side) после выхода по STOP_LOSS в секундах (1800.0 = 30 мин; защита от повторного входа)",
-    "neutral_trigger_echo_cooldown_sec": 300.0,
-    "_desc_neutral_trigger_echo_cooldown_sec": "Эхо-щит ДО LLM по (symbol, trigger_term) после вердикта NEUTRAL в секундах (300.0 = 5 мин; другой триггер проходит сразу)"
+    "neutral_trigger_echo_cooldown_sec": 90.0,
+    "_desc_neutral_trigger_echo_cooldown_sec": "Эхо-щит ДО LLM по (symbol, trigger_term) после вердикта NEUTRAL в секундах (90.0 = 1.5 мин; другой триггер или hard_rule проходят сразу)"
   },
   "entry_execution": {
     "order_type": "MARKET",

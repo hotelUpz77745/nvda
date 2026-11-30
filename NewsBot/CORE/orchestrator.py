@@ -150,6 +150,7 @@ class NewsTradingOrchestrator:
         matched_terms: Sequence[str],
         prefilter_ts_ms: int,
         now_ms: int,
+        has_hard_rule: bool = False,
     ) -> Optional[PipelineOutcome]:
         ev_short = event.event_id[:14]
         feed_s = _fmt_feed(event)
@@ -181,7 +182,7 @@ class NewsTradingOrchestrator:
         if not fresh_ok:
             return _drop("STALE", "BLOCKED_GATE", fresh_reason)
 
-        # 4. Щиты экономии токенов (открытая позиция 5м, быстрое закрытие 5м, эхо NEUTRAL 5м)
+        # 4. Щиты экономии токенов (открытая позиция 5м, быстрое закрытие 5м, эхо NEUTRAL 90с)
         cd_ok, cd_stage, cd_reason = self.gate.check_pre_llm_cooldowns(
             symbol=primary_symbol,
             event=event,
@@ -189,6 +190,7 @@ class NewsTradingOrchestrator:
             in_position=self.fsm.is_in_position(primary_symbol),
             entry_ts_ms=self.fsm.get_entry_ts_ms(primary_symbol),
             now_ms=now_ms,
+            has_hard_rule=has_hard_rule,
         )
         if not cd_ok:
             return _drop(cd_stage, "DROPPED_COOLDOWN", cd_reason)
@@ -205,7 +207,7 @@ class NewsTradingOrchestrator:
         return None
 
     async def process_news_event(self, event: NewsEvent) -> PipelineOutcome:
-        """Пропускает одно уникальное событие через весь Hot Path с FSM и полным логированием этапов."""
+        """Пропускает одно уникальное событие через весь Hot Path с FSM, фоллбеком 2-го тикера и сканируемыми логами."""
         self.stats["events_seen"] += 1
         t0_start = time.perf_counter()
 
@@ -221,49 +223,82 @@ class NewsTradingOrchestrator:
 
         t0_ms = (time.perf_counter() - t0_start) * 1000.0
         self.stats["tier0_passed"] += 1
-        primary_symbol = match.matched_symbols[0]
+        candidates = match.matched_symbols[:2]
+        primary_symbol = candidates[0]
         feed_s = _fmt_feed(event)
         txt_s = _fmt_headline_body(event)
         ev_short = event.event_id[:14]
         feed_lag_ms = max(0, int(event.recv_ts_ms) - int(event.source_ts_ms))
+        hard_s = match.hard_rule_side or "none"
 
         self.logger.info(
-            f"[PIPE_T0] ev={ev_short} sym={primary_symbol} feed={feed_s} "
-            f"src={_fmt_utc_ms(event.source_ts_ms)} recv={_fmt_utc_ms(event.recv_ts_ms)} "
-            f"lag={feed_lag_ms}ms t0={t0_ms:.2f}ms terms=[{','.join(match.matched_terms[:4])}] | {txt_s}"
+            f"[PIPE_T0] ev={ev_short} sym={primary_symbol} syms=[{','.join(match.matched_symbols)}] "
+            f"hard={hard_s} feed={feed_s} src={_fmt_utc_ms(event.source_ts_ms)} recv={_fmt_utc_ms(event.recv_ts_ms)} "
+            f"lag={feed_lag_ms}ms t0={t0_ms:.2f}ms terms=[{','.join(match.terms_for(primary_symbol)[:4])}] | {txt_s}"
         )
 
         # Синхронизируем FSM с фактическим состоянием брокера на случай внешних изменений (без вмешательства в pending)
         self.fsm.sync_from_broker_positions(self.broker.get_all_open_positions())
 
-        # 2. Pre-LLM Атомарная Броня (< 0.1 мс, 0 токенов)
-        now_pre_ms = self._now_ms_fn()
-        guard_drop = await self._run_pre_llm_guards(event, primary_symbol, match.matched_terms, match.prefilter_ts_ms, now_pre_ms)
-        if guard_drop is not None:
-            return guard_drop
-
-        # 3. Tier-1 Semantic Classifier (hybrid | fast_api | rule_lexicon)
-        t1_start = time.perf_counter()
-        verdict = await self.classifier.classify(match, primary_symbol)
-        t1_ms = (time.perf_counter() - t1_start) * 1000.0
         cl_cfg = self.passport.classifier
+        verdict = None
+        for idx, cand_sym in enumerate(candidates):
+            primary_symbol = cand_sym
+            sym_terms = match.terms_for(primary_symbol)
 
-        self.logger.info(
-            f"[PIPE_T1] ev={ev_short} sym={primary_symbol} feed={feed_s} eng={verdict.engine} "
-            f"side={verdict.side} conf={verdict.confidence_ratio:.2f} imp={verdict.impact_score} "
-            f"rumor={verdict.is_rumor} recap={verdict.is_price_recap} ent_ok={verdict.entity_match} "
-            f"t1={t1_ms:.1f}ms reason=\"{verdict.reason}\" | {txt_s}"
-        )
-
-        if verdict.side == "NEUTRAL":
-            self.gate.record_neutral_verdict(primary_symbol, match.matched_terms, now_ms=verdict.classify_ts_ms)
-            lat = LatencyVector(
-                event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
-                match.prefilter_ts_ms, verdict.classify_ts_ms,
+            # 2. Pre-LLM Атомарная Броня (< 0.1 мс, 0 токенов)
+            now_pre_ms = self._now_ms_fn()
+            guard_drop = await self._run_pre_llm_guards(
+                event, primary_symbol, sym_terms, match.prefilter_ts_ms, now_pre_ms,
+                has_hard_rule=(match.hard_rule_side is not None),
             )
-            self._emit_telemetry("news.verdict", {"symbol": primary_symbol, "verdict": verdict.side, "reason": verdict.reason, "latency": lat.to_dict()})
-            return PipelineOutcome(event.event_id, "DROPPED_NEUTRAL", primary_symbol, "NEUTRAL", verdict.reason, verdict, None, lat)
+            if guard_drop is not None:
+                return guard_drop
 
+            # 3. Tier-1 Semantic Classifier (hybrid | fast_api | rule_lexicon)
+            t1_start = time.perf_counter()
+            verdict = await self.classifier.classify(match, primary_symbol)
+            t1_ms = (time.perf_counter() - t1_start) * 1000.0
+
+            has_next = (idx + 1) < len(candidates)
+            if verdict.side == "NEUTRAL":
+                if not verdict.entity_match and has_next:
+                    next_sym = candidates[idx + 1]
+                    dec_tag = f"FALLBACK_NEXT({next_sym})"
+                else:
+                    dec_tag = "DROP_NEUTRAL"
+            elif cl_cfg.block_if_rumor and verdict.is_rumor:
+                dec_tag = "DROP_RUMOR"
+            elif verdict.confidence_ratio < cl_cfg.min_confidence_ratio or verdict.impact_score < cl_cfg.min_impact_score:
+                dec_tag = f"DROP_LOW_SCORE(c={verdict.confidence_ratio:.2f}<{cl_cfg.min_confidence_ratio:.2f}|i={verdict.impact_score}<{cl_cfg.min_impact_score})"
+            else:
+                dec_tag = "PASS_T1"
+
+            self.logger.info(
+                f"[PIPE_T1] ev={ev_short} sym={primary_symbol} feed={feed_s} eng={verdict.engine} "
+                f"side={verdict.side} conf={verdict.confidence_ratio:.2f} imp={verdict.impact_score} "
+                f"rumor={verdict.is_rumor} recap={verdict.is_price_recap} ent_ok={verdict.entity_match} "
+                f"dec={dec_tag} t1={t1_ms:.1f}ms reason=\"{verdict.reason}\" | {txt_s}"
+            )
+
+            if verdict.side == "NEUTRAL":
+                self.gate.record_neutral_verdict(primary_symbol, sym_terms, now_ms=verdict.classify_ts_ms)
+                if not verdict.entity_match and has_next:
+                    next_sym = candidates[idx + 1]
+                    self.logger.info(
+                        f"[PIPE_FALLBACK] ev={ev_short} from={primary_symbol}(ent_ok=False) -> next={next_sym} "
+                        f"feed={feed_s} terms=[{','.join(match.terms_for(next_sym)[:4])}] | {txt_s}"
+                    )
+                    continue
+                lat = LatencyVector(
+                    event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
+                    match.prefilter_ts_ms, verdict.classify_ts_ms,
+                )
+                self._emit_telemetry("news.verdict", {"symbol": primary_symbol, "verdict": verdict.side, "reason": verdict.reason, "latency": lat.to_dict()})
+                return PipelineOutcome(event.event_id, "DROPPED_NEUTRAL", primary_symbol, "NEUTRAL", verdict.reason, verdict, None, lat)
+            break
+
+        assert verdict is not None
         if cl_cfg.block_if_rumor and verdict.is_rumor:
             lat = LatencyVector(
                 event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,

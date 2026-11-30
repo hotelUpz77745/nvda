@@ -45,7 +45,11 @@ class HybridNewsClassifier(BaseNewsClassifier):
             return False
         if fast_verdict.side == "NEUTRAL":
             return True
-        if fast_verdict.confidence_ratio < self.cfg.hybrid_fast_min_confidence_ratio:
+        # Никогда не оставлять на Fast Path сигнал, который отсеется по min_impact_score / min_confidence_ratio
+        min_fast_conf = max(self.cfg.hybrid_fast_min_confidence_ratio, self.cfg.min_confidence_ratio)
+        if fast_verdict.confidence_ratio < min_fast_conf:
+            return True
+        if fast_verdict.impact_score < self.cfg.min_impact_score:
             return True
         if "inverted:" in fast_verdict.reason or "mixed" in fast_verdict.reason:
             return True

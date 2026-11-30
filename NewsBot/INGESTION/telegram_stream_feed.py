@@ -29,6 +29,25 @@ _WS_RE = re.compile(r"\s+")
 _CASHTAG_RE = re.compile(r"\$([A-Z]{2,6})\b")
 
 
+def _extract_chat_username(chat: Any) -> str:
+    """Извлекает читаемый username Telegram-канала (включая дополнительные usernames, без None)."""
+    direct = getattr(chat, "username", None)
+    if direct:
+        return str(direct).strip().lstrip("@")
+    extra_list = getattr(chat, "usernames", None)
+    if isinstance(extra_list, (list, tuple)):
+        for item in extra_list:
+            uname = getattr(item, "username", None)
+            if uname:
+                return str(uname).strip().lstrip("@")
+    title = getattr(chat, "title", None)
+    if title:
+        clean = re.sub(r"[^a-zA-Z0-9_]+", "_", str(title).strip()).strip("_")
+        if clean:
+            return clean[:24]
+    return str(getattr(chat, "id", "channel"))
+
+
 @dataclass(frozen=True, slots=True)
 class TelegramStreamConfig:
     enabled: bool
@@ -177,7 +196,7 @@ class TelegramStreamFeed(BaseNewsFeed):
                 msg = ev_raw.message
                 text = getattr(msg, "raw_text", None) or getattr(msg, "message", "") or ""
                 chat = await ev_raw.get_chat()
-                ch_name = getattr(chat, "username", None) or str(getattr(chat, "id", "channel"))
+                ch_name = _extract_chat_username(chat)
                 msg_dt = getattr(msg, "date", None)
                 src_ms = int(msg_dt.timestamp() * 1000) if msg_dt is not None else recv_ms
                 news_ev = self.parse_message_text(
@@ -194,7 +213,7 @@ class TelegramStreamFeed(BaseNewsFeed):
             self._connected = True
             self.logger.info(
                 f"[TG_STREAM] Connected (real-time MTProto PUSH) | channels={len(resolved_chats)}: "
-                f"{[getattr(c, 'username', str(getattr(c, 'id', '?'))) for c in resolved_chats]}"
+                f"{[_extract_chat_username(c) for c in resolved_chats]}"
             )
             await self._stop.wait()
         except asyncio.CancelledError:

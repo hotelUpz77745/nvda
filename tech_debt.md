@@ -153,13 +153,27 @@ python -m unittest discover -s tests -v
   5. **Официальный прогрев POST-сессий:** `API/BINANCE/rest_warmup.py` (`POST /fapi/v1/order/test`, `HTTP 200 {}`, `0` ордеров, `aiohttp` IPv4 + `TCP_NODELAY`, включается только при реальных ключах) + перевод `FastApiLlmClassifier` (Groq) на постоянную async `aiohttp`-сессию с фоновым `GET /models` прогревом (`0` токенов) и программными барьерами `is_price_recap` / `entity_match`; в `impulse_prod_ai_v1.json` оставлен `"engine": "hybrid"` (`min_confidence_ratio: 0.80`, `min_impact_score: 8`) с опцией 1-строчного переключения на чистый `"fast_api"`.
   6. **Хирургическое неспамное логирование + CSV + SEC fix:** `[PIPE_T0]`, `[PIPE_GUARD]`, `[PIPE_T1]`, `[PIPE_GATE]`, `[FSM]`, `[FSM_SKIP]`, `[HEDGE_FLIP]` с точным UTC до мс, источником (`feed` + `author`), `title` и `body`; CSV-леджер расширен колонками `entry_utc`, `hot_path_ms`, `headline` с авто-миграцией старого 15-колоночного файла; в `SecEdgarFeed` добавлен `{type(exc).__name__}`, антиспам подряд идущих таймаутов и `poll=5s / timeout=15s`.
 
+### ADR-010: Точечный патч v4.2 по итогам 24ч живого аудита логов Токио (фикс мёртвой зоны `Hybrid`, мульти-тикер фоллбек, `Synoptic` `<br>`/`title`, `NEUTRAL_ECHO=90s` + `hard_rule` bypass и сканируемые логи)
+- **Проблемы, вскрытые разбором 24ч воскресного прогона Токио (`recent_tail_1000 (40).log`, `0` сделок, `ERROR=0`):**
+  1. **Мёртвая зона `HybridNewsClassifier` (`L30`):** одиночный сильный лексикон-хит + VADER давал `conf=0.90 >= 0.88`, но `impact=7 < 8`. Гибрид не эскалировал его в Groq, а оркестратор молча сбрасывал как `LOW_SCORE`.
+  2. **Потеря 2-го тикера (`L108`):** новость про Трампа и чипы Nvidia матчила `("TRUMPUSDT", "NVDAUSDT")`, оркестратор проверял только `matched_symbols[0]` (`TRUMPUSDT` -> `ent_ok=False`) и отбрасывал `NVDAUSDT`.
+  3. **Пустой `title=""` в `Synoptic` (`L108/176/187/260`):** заголовок приходил в `body` до `<br>`, ослабляя VADER в 4 раза и оставляя пустым `headline` в CSV/TG; `receive_timeout=45s` вызывал лишние реконнекты WS.
+  4. `neutral_trigger_echo_cooldown_sec=300s` мог заглушить широкий триггер `ceo`; `WLF` (без `I`) не был в `exclude_terms` `TRUMPUSDT`; 2 канала Telethon выводились как `None` (`chat.usernames[0]`).
+- **Решение:**
+  1. В `HybridNewsClassifier._should_escalate_to_ai()` добавлена обязательная эскалация при `impact_score < min_impact_score` или `confidence_ratio < max(hybrid_fast_min_confidence_ratio, min_confidence_ratio)`.
+  2. В `EntityWatchlistMapper` конкретные корпоративные/крипто-активы (`NVDA`, `TSLA`, `WLFI`, `COIN`, `MSTR`, `DOGE`) ранжируются выше макро-алиаса `TRUMPUSDT` (без буквального `$TRUMP`) с разделением `symbol_terms`; в `NewsTradingOrchestrator` добавлен авто-фоллбек на `matched_symbols[1]` при `entity_match=False` (`[PIPE_FALLBACK]`).
+  3. В `SynopticWsFeed` добавлена очистка `<br>`/HTML и извлечение 1-й строки `body` в `title`, убран ложный `receive_timeout=45s` (оставлен `autoping/heartbeat=15s`).
+  4. `neutral_trigger_echo_cooldown_sec` снижен до `90.0s` (+ обход при `hard_rule_side`); `"WLF"` добавлен в `WLFIUSDT.aliases` и `TRUMPUSDT.exclude_terms`; `"steps down"` добавлен в `NVDAUSDT`; в `TelegramStreamFeed` добавлен `_extract_chat_username` (`usernames[0]`).
+  5. **Максимально сканируемые логи:** `[PIPE_T0]` теперь выводит `syms=[...]` и `hard=...`, `[PIPE_T1]` — явный тег решения `dec=PASS_T1|DROP_NEUTRAL|DROP_RUMOR|DROP_LOW_SCORE|FALLBACK_NEXT(...)`.
+  6. Добавлен сервис очистки кэша `clean_cache.py` / `clear_cache.py` (по образцу `HRON_3`, с защитой `*.session*`, `specifications.json` и `agg_trades/`).
+
 ---
 
-## Текущий статус прогресса разработки (`2026-11-29`)
+## Текущий статус прогресса разработки (`2026-11-30`)
 
-- **Архитектура и качество кода:** `107` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]` (`max=demo_news_parser.py`, `553` строки; `binance_broker.py` сокращён до `356` строк), юнит-тесты **`63/63 OK`**, живой `news_backtest --mode stress` (`engine=hybrid`): **`\$1,000 → \$1,320.71` (`+32.07%`, DirAcc `100%`, WR `85.7%`, PF `93.31`, MaxDD `0.35%`)**, регрессия Groq на реальных WLFI-кейсах `3/3 PASS`.
-- **Бумажный контур (`NewsPaper`):** готов к передеплою v4.1 в Токио (`7` монет `+WLFIUSDT`, Position FSM, 6-слойные Pre-LLM кулдауны, атомарный антиделистер, прогрев Groq TLS, полные структурированные логи).
+- **Архитектура и качество кода:** `109` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]` (`max=demo_news_parser.py`, `553` строки), юнит-тесты **`72/72 OK`**.
+- **Бумажный контур (`NewsPaper`):** работает в Токио (`7/7` тикеров, `5/5` фидов, `0` ошибок за первые 24ч, `Equity=\$1,000.00`, Groq TLS `162 мс` / `380–673 мс`); готов точечный патч v4.2 перед открытием рынка в понедельник.
 - **Следующий этап:**
-  1. Залить обновление v4.1 на Токио VPS и перезапустить `news_paper.service` для чистого 3–7 дневного прогона на `7` монетах.
-  2. По итогам чистого прогона на бумаге — добавить боевые ключи Binance Futures (Hedge Mode + `5x–10x`) и `TG_TOKEN_PROD` в `.env`, прогнать `python NewsBot/main.py --check` и поднять `news_bot.service`.
-  3. *(При одновременном запуске `NewsBot` + `NewsPaper` на одном сервере — отключить `telegram_stream` в одном из них или завести 2-ю Telethon `.session`, чтобы избежать SQLite-блокировки.)*
+  1. Накатить патч v4.2 точечно на Токио VPS и перезапустить `news_paper.service` перед сессией понедельника.
+  2. Собрать и разобрать статистику рабочей недели (Пн–Пт) по `[PIPE_T0]/[PIPE_T1]/[PIPE_GATE]/[FSM]` и CSV-леджеру `trades_ledger_news_impulse_paper.csv`.
+  3. По итогам чистого прогона на бумаге — переходить к запуску боевого `news_bot.service` (`HEDGE Mode`, старт с `fixed \$20` -> `risk_parity_atr`).

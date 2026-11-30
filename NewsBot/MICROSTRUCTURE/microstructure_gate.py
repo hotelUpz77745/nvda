@@ -129,6 +129,7 @@ class MicrostructureGate:
         in_position: bool,
         entry_ts_ms: Optional[int],
         now_ms: Optional[int] = None,
+        has_hard_rule: bool = False,
     ) -> Tuple[bool, str, str]:
         """
         Мгновенный (< 0.05 мс, 0 токенов) Pre-LLM щит экономии токенов и защиты от хвоста дублей:
@@ -158,8 +159,14 @@ class MicrostructureGate:
                     rem = (hard_ms - (ts - last_entry)) / 1000.0
                     return False, "POST_ENTRY_CD", f"POST_ENTRY_HARD_COOLDOWN({rem:.1f}s_left)"
 
-        # 3. Эхо-щит шумных NEUTRAL-тем: те же (symbol, trigger_term) в окне 5 мин режутся ДО LLM; новый триггер проходит!
-        if not in_position and self.cfg.neutral_trigger_echo_cooldown_sec is not None and matched_terms:
+        # 3. Эхо-щит шумных NEUTRAL-тем (90с): те же (symbol, trigger_term) режутся ДО LLM;
+        # новый триггер ИЛИ явная hard_rule фраза обходят эхо-щит!
+        if (
+            not in_position
+            and not has_hard_rule
+            and self.cfg.neutral_trigger_echo_cooldown_sec is not None
+            and matched_terms
+        ):
             echo_ms = int(self.cfg.neutral_trigger_echo_cooldown_sec * 1000.0)
             norm_terms = [str(t).strip().lower() for t in matched_terms if str(t).strip()]
             if norm_terms:

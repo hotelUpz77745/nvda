@@ -125,16 +125,28 @@ class EntityWatchlistMapper:
 
         passed_symbols: List[str] = []
         matched_terms: List[str] = []
+        per_symbol_terms: Dict[str, Tuple[str, ...]] = {}
+        rank_keys: Dict[str, Tuple[int, int, int, int, int]] = {}
+        text_upper = text.upper()
+        explicit_trump_token = ("$TRUMP" in text_upper) or ("TRUMPUSDT" in text_upper)
 
         for sym in candidate_syms:
             sym_aliases = alias_by_sym.get(sym, [])
             sym_triggers = [t for t in trigger_hits if t.payload == sym]
+            first_pos = min((al.start for al in sym_aliases), default=10**9)
 
             if sec_priority_hit and (sym in raw_sym_set or sym_aliases):
                 if not self._is_negated(sym, sym_aliases + sym_triggers, neg_hits):
                     passed_symbols.append(sym)
-                    matched_terms.extend(f"8K:{it}" for it in event.sec_items if it in self._sec_items_set)
-                    matched_terms.extend(t.pattern for t in sym_triggers)
+                    sym_t = tuple(
+                        dict.fromkeys(
+                            [f"8K:{it}" for it in event.sec_items if it in self._sec_items_set]
+                            + [t.pattern for t in sym_triggers]
+                        )
+                    )
+                    per_symbol_terms[sym] = sym_t
+                    matched_terms.extend(sym_t)
+                    rank_keys[sym] = (1, 1 if sym in raw_sym_set else 0, 1, len(sym_t), -first_pos)
                 continue
 
             if not sym_triggers:
@@ -156,10 +168,20 @@ class EntityWatchlistMapper:
                 continue
 
             passed_symbols.append(sym)
-            matched_terms.extend(t.pattern for t in close_triggers)
+            sym_t = tuple(dict.fromkeys(t.pattern for t in close_triggers))
+            per_symbol_terms[sym] = sym_t
+            matched_terms.extend(sym_t)
+            # Конкретные корпоративные/крипто-активы (NVDA, TSLA, WLFI, COIN, MSTR, DOGE) приоритетнее
+            # политического макро-алиаса TRUMPUSDT, если не указан явный биржевой тикер $TRUMP / TRUMPUSDT.
+            is_specific = 0 if (sym == "TRUMPUSDT" and not explicit_trump_token) else 1
+            rank_keys[sym] = (0, 1 if sym in raw_sym_set else 0, is_specific, len(sym_t), -first_pos)
 
         if not passed_symbols:
             return None
+
+        ordered_symbols = tuple(
+            sorted(dict.fromkeys(passed_symbols), key=lambda s: rank_keys.get(s, (0, 0, 0, 0, 0)), reverse=True)
+        )
 
         hard_hits = list(self._hard_phrase_auto.iter_matches(text))
         hard_side: Optional[SideType] = None
@@ -169,7 +191,7 @@ class EntityWatchlistMapper:
             if len(sides) == 1:
                 candidate_side = next(iter(sides))
                 # Убедимся, что вокруг жёсткой фразы нет отрицаний
-                primary_sym = passed_symbols[0]
+                primary_sym = ordered_symbols[0]
                 pseudo_hits = [PatternHit(h.start, h.end, h.pattern, primary_sym) for h in hard_hits]
                 if not self._is_negated(primary_sym, pseudo_hits, neg_hits):
                     hard_side = candidate_side
@@ -177,9 +199,10 @@ class EntityWatchlistMapper:
 
         return PrefilterMatch(
             event=event,
-            matched_symbols=tuple(dict.fromkeys(passed_symbols)),
+            matched_symbols=ordered_symbols,
             matched_terms=tuple(dict.fromkeys(matched_terms)),
             hard_rule_side=hard_side,
             hard_rule_reason=hard_reason,
             prefilter_ts_ms=self._now_ms_fn(),
+            symbol_terms=tuple((s, per_symbol_terms.get(s, ())) for s in ordered_symbols),
         )

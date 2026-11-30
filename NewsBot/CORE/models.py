@@ -59,6 +59,14 @@ class PrefilterMatch:
     hard_rule_side: Optional[SideType]
     hard_rule_reason: Optional[str]
     prefilter_ts_ms: int
+    symbol_terms: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
+
+    def terms_for(self, symbol: str) -> Tuple[str, ...]:
+        sym_u = symbol.upper().strip()
+        for s, terms in self.symbol_terms:
+            if s == sym_u:
+                return terms
+        return self.matched_terms
 
 
 @dataclass(frozen=True, slots=True)
