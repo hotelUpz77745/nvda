@@ -285,7 +285,12 @@ class NewsTradingOrchestrator:
             elif cl_cfg.block_if_rumor and verdict.is_rumor:
                 dec_tag = "DROP_RUMOR"
             elif verdict.confidence_ratio < cl_cfg.min_confidence_ratio or verdict.impact_score < cl_cfg.min_impact_score:
-                dec_tag = f"DROP_LOW_SCORE(c={verdict.confidence_ratio:.2f}<{cl_cfg.min_confidence_ratio:.2f}|i={verdict.impact_score}<{cl_cfg.min_impact_score})"
+                low_parts = []
+                if verdict.confidence_ratio < cl_cfg.min_confidence_ratio:
+                    low_parts.append(f"c={verdict.confidence_ratio:.2f}<{cl_cfg.min_confidence_ratio:.2f}")
+                if verdict.impact_score < cl_cfg.min_impact_score:
+                    low_parts.append(f"i={verdict.impact_score}<{cl_cfg.min_impact_score}")
+                dec_tag = f"DROP_LOW_SCORE({'|'.join(low_parts)})"
             else:
                 dec_tag = "PASS_T1"
 

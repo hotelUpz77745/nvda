@@ -180,12 +180,12 @@ class FastApiLlmClassifier(BaseNewsClassifier):
         sec_info = f"{ev.sec_form_type}({','.join(ev.sec_items)})" if ev.sec_form_type else "none"
         body_clean = " ".join((ev.body or "").split())
         title_clean = " ".join((ev.title or "").split())
-        body_part = f"\nBody: {body_clean[:1500]}" if (body_clean and body_clean.lower() != title_clean.lower()) else ""
+        body_part = f"\nBody: {body_clean[:1000]}" if (body_clean and body_clean.lower() != title_clean.lower()) else ""
         user_msg = (
             f"Symbol: {symbol}\n"
             f"Source: {ev.source}" + (f" ({ev.author})" if ev.author else "") + f" | AgeSec: {age_sec:.1f}\n"
             f"MatchedTerms: {terms} | SEC8K: {sec_info}\n"
-            f"Title: {title_clean[:500]}{body_part}"
+            f"Title: {title_clean[:300]}{body_part}"
         )
         model_name = self.cfg.fast_api_model or "openai/gpt-oss-120b"
         model_low = model_name.lower()

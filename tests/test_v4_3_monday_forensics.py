@@ -114,6 +114,20 @@ class TestV43MondayForensics(unittest.TestCase):
         self.assertIn("NEVER trade a trailing secondary clause", sys_prompt)
         user_msg = p["messages"][1]["content"]
         self.assertGreater(len(user_msg), 900)
+        self.assertLessEqual(len(user_msg), 1600)
+
+        # Проверяем, что Synoptic и Telegram сохраняют полное тело (>1000 символов) для логов, не режа на 600
+        from NewsBot.INGESTION.synoptic_feed import SynopticWsFeed
+        from NewsBot.INGESTION.telegram_stream_feed import TelegramStreamFeed
+
+        long_txt = "HEADLINE: TEST FULL BODY\n" + ("word " * 300)
+        syn_ev = SynopticWsFeed.parse_payload({"id": "s1", "text": long_txt.replace("\n", "<br>")}, recv_ts_ms=20_000)
+        tg_ev = TelegramStreamFeed.parse_message_text(1, "walterbloomberg", long_txt, msg_ts_ms=19_500, recv_ts_ms=20_000)
+        self.assertIsNotNone(syn_ev)
+        self.assertIsNotNone(tg_ev)
+        assert syn_ev is not None and tg_ev is not None
+        self.assertGreater(len(syn_ev.body), 1200)
+        self.assertGreater(len(tg_ev.body), 1200)
 
     def test_orchestrator_pure_fast_api_handles_llm_error_and_logs_full_body(self) -> None:
         passport = self._load_prod_ai_passport()

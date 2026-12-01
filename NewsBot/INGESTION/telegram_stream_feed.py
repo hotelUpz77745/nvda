@@ -117,8 +117,8 @@ class TelegramStreamFeed(BaseNewsFeed):
         src_ms = int(msg_ts_ms) if msg_ts_ms is not None else now_ms
         ch = (channel or "telegram").strip().lstrip("@").lower()
         first_line = (raw_text or "").strip().splitlines()[0].strip()
-        title = (first_line if len(first_line) >= 12 else cleaned)[:180]
-        body = cleaned[:600] if cleaned != title else ""
+        title = (first_line if len(first_line) >= 12 else cleaned)[:240]
+        body = cleaned[:4000] if cleaned != title else ""
 
         tags = [f"{m.upper()}USDT" for m in _CASHTAG_RE.findall(cleaned)]
         return NewsEvent(

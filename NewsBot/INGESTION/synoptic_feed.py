@@ -38,12 +38,12 @@ def _clean_synoptic_title_body(raw_title: str, raw_body: str) -> Tuple[str, str]
     body_c = _clean_block(raw_body)
     if not title_c and body_c:
         lines = body_c.splitlines()
-        title_c = lines[0][:180].strip()
+        title_c = lines[0][:240].strip()
         rest = " ".join(lines[1:]).strip()
-        body_c = rest[:600] if rest else ""
+        body_c = rest[:4000] if rest else ""
     else:
-        body_c = body_c.replace("\n", " ").strip()[:600]
-    return title_c[:180], body_c
+        body_c = body_c.replace("\n", " ").strip()[:4000]
+    return title_c[:240], body_c
 
 
 @dataclass(frozen=True, slots=True)
