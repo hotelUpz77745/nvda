@@ -112,7 +112,6 @@ class NewsClusterRuntime:
 
         self._alert_loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop = asyncio.Event()
-        self._last_extrema_flush_mono: Dict[str, float] = {}
         self.armor: Optional[NewsOperationalArmor] = None
         self.reconciler: Optional[PositionReconciliationService] = PositionReconciliationService(
             cfg=PositionReconcileConfig.from_dict(app_cfg["position_reconciliation"]),
@@ -182,14 +181,13 @@ class NewsClusterRuntime:
 
     def game_loop_step(self, now_ms: Optional[int] = None) -> None:
         ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
-        now_mono = time.monotonic()
         for slot in self.slots:
-            # Непрерывный трекинг плавающего PeakEq / MinEq / MaxDD ДО и во время удержания открытых позиций (0 I/O на тик)
-            if slot.broker.open_positions_count() > 0:
-                extrema_changed = slot.analytics.update_live_equity(slot.broker.get_equity_usd())
-                if extrema_changed and (now_mono - self._last_extrema_flush_mono.get(slot.slot_id, 0.0)) >= 5.0:
-                    slot.analytics.flush()
-                    self._last_extrema_flush_mono[slot.slot_id] = now_mono
+            # Непрерывный трекинг плавающего ATH (PeakEq) / MinEq + 5-мин слепки эквити (0 I/O в штатном тике)
+            slot.analytics.on_live_tick(
+                slot.broker.get_equity_usd(),
+                now_ms=ts_ms,
+                has_open_positions=(slot.broker.open_positions_count() > 0),
+            )
             pending_syms = slot.orchestrator.fsm.get_pending_symbols()
             closed = slot.broker.check_virtual_triggers(now_ms=ts_ms, skip_symbols=pending_syms)
             if closed:

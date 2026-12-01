@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
+from NewsBot.ANALYTICS.plotter import MATPLOTLIB_AVAILABLE, generate_equity_curve
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.TG.keyboards import (
     get_analytics_inline_keyboard,
@@ -40,6 +44,7 @@ class NewsTelegramRouter:
         r.message(F.text == "ℹ️ Status")(self.on_status)
         r.message(F.text == "📊 Analytics")(self.on_analytics)
         r.message(F.text == "📜 Logs")(self.on_logs)
+        r.callback_query(F.data == "nb_an_chart")(self.cb_analytics_chart)
         r.callback_query(F.data == "nb_an_refresh")(self.cb_analytics_refresh)
         r.callback_query(F.data == "nb_an_csv")(self.cb_analytics_csv)
         r.callback_query(F.data == "nb_an_txt")(self.cb_analytics_txt)
@@ -129,14 +134,25 @@ class NewsTelegramRouter:
             f"{k}:{v['trades']}({v['net_pnl_usd']:+.1f}$)"
             for k, v in (st.get("per_feed") or {}).items()
         ) or "—"
+        start_bal = float(st["start_balance_usd"])
+        peak_eq = max(float(st["peak_equity_usd"]), float(st["current_equity_usd"]), start_bal)
+        peak_roi = ((peak_eq - start_bal) / max(1e-9, start_bal)) * 100.0
+        peak_realized = max(float(st.get("peak_realized_equity_usd", start_bal)), start_bal)
+        peak_ts = st.get("peak_equity_ts_ms")
+        peak_time_s = ""
+        if peak_ts:
+            pt_dt = datetime.fromtimestamp(float(peak_ts) / 1000.0, tz=timezone.utc)
+            peak_time_s = f" @ {pt_dt.strftime('%m-%d %H:%M')} UTC"
         return (
             f"📊 <b>Аналитика стратегии #1</b> (<code>{st['mode']}</code>)\n"
             f"ID: <code>{st['strategy_id']}</code> | Паспорт: <code>{slot.passport.passport_tier}</code>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"Старт: <code>${st['start_balance_usd']:,.2f}</code> → Equity: <b>${st['current_equity_usd']:,.2f}</b>\n"
-            f"Net PnL: <b>${st['net_pnl_usd']:+,.2f}</b> (<b>{st['roi_pct']:+.2f}%</b>)\n"
+            f"Старт: <code>${start_bal:,.2f}</code> → Equity: <b>${st['current_equity_usd']:,.2f}</b>\n"
+            f"Net PnL: <b>${st['net_pnl_usd']:+,.2f}</b> (<b>{st['roi_pct']:+.2f}%</b>) "
+            f"[Real: <code>${st['realized_pnl_usd']:+.2f}</code> | Float: <code>${st['unrealized_pnl_usd']:+.2f}</code>]\n"
+            f"🏆 ATH | PeakEq: <code>${peak_eq:,.2f}</code> (<code>{peak_roi:+.2f}%</code>{peak_time_s})\n"
+            f"🔒 Пик по закрытым: <code>${peak_realized:,.2f}</code> | Дно (MinEq): <code>${st['min_equity_usd']:,.2f}</code>\n"
             f"MaxDD: <code>{st['max_drawdown_pct']:.2f}%</code> (<code>${st['max_drawdown_usd']:,.2f}</code>)\n"
-            f"PeakEq: <code>${st['peak_equity_usd']:,.2f}</code> | MinEq: <code>${st['min_equity_usd']:,.2f}</code>\n"
             f"Сделок: <b>{st['trades_total']}</b> | WR: <b>{st['winrate_pct']:.1f}%</b> | PF: <b>{st['profit_factor']:.2f}</b>\n"
             f"Комиссии: <code>-${abs(st['total_fees_usd']):,.2f}</code>\n"
             f"Удержание (сек): min <code>{hold_min}</code> / avg <code>{st['hold_avg_sec']}</code> / max <code>{st['hold_max_sec']}</code>\n"
@@ -172,6 +188,50 @@ class NewsTelegramRouter:
         await message.answer(
             self.format_primary_analytics_text(),
             reply_markup=get_analytics_inline_keyboard(),
+            parse_mode="HTML",
+        )
+
+    async def cb_analytics_chart(self, callback: CallbackQuery) -> None:
+        await callback.answer("Строю график эквити...")
+        slot = self._primary_slot()
+        if slot is None or callback.message is None:
+            return
+        if not MATPLOTLIB_AVAILABLE:
+            await callback.message.answer("⚠️ Модуль <code>matplotlib</code> не установлен — график эквити недоступен.", parse_mode="HTML")
+            return
+        slot.analytics.update_open_positions(
+            slot.broker.get_all_open_positions(),
+            getattr(slot.broker, "last_prices", {}),
+            slot.broker.get_equity_usd(),
+        )
+        slot.analytics.flush()
+        wait_msg = await callback.message.answer("⏳ <i>Генерация графика эквити...</i>", parse_mode="HTML")
+        try:
+            plot_path = await asyncio.to_thread(generate_equity_curve, slot.analytics)
+        except Exception as exc:
+            self.logger.error(f"[TG] Ошибка генерации графика эквити: {exc}")
+            plot_path = None
+        finally:
+            with contextlib.suppress(Exception):
+                await wait_msg.delete()
+
+        if plot_path is None or not plot_path.exists():
+            await callback.message.answer("⚠️ Не удалось построить график эквити.")
+            return
+
+        st = slot.analytics.state
+        start_bal = float(st["start_balance_usd"])
+        peak_eq = max(float(st["peak_equity_usd"]), float(st["current_equity_usd"]), start_bal)
+        peak_roi = ((peak_eq - start_bal) / max(1e-9, start_bal)) * 100.0
+        caption = (
+            f"📈 <b>График эквити</b> [<code>{st['mode']}</code> | <code>{slot.slot_id}</code>]\n"
+            f"Equity: <b>${st['current_equity_usd']:,.2f}</b> (Net: <b>${st['net_pnl_usd']:+,.2f}</b> / <code>{st['roi_pct']:+.2f}%</code>)\n"
+            f"🏆 ATH: <code>${peak_eq:,.2f}</code> (<code>{peak_roi:+.2f}%</code>) | "
+            f"MinEq: <code>${st['min_equity_usd']:,.2f}</code> | MaxDD: <code>{st['max_drawdown_pct']:.2f}%</code>"
+        )
+        await callback.message.answer_photo(
+            FSInputFile(str(plot_path), filename=plot_path.name),
+            caption=caption,
             parse_mode="HTML",
         )
 

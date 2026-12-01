@@ -54,6 +54,7 @@ class NewsCacheCleaner:
                     self.root / "NewsPaper" / "CFG" / "runtime",
                     self.root / "NewsPaper" / "ANALYTICS" / "LEDGERS",
                     self.root / "NewsPaper" / "ANALYTICS" / "STATS",
+                    self.root / "NewsPaper" / "ANALYTICS" / "images",
                     self.root / "NewsPaper" / "logs",
                 ]
             )
@@ -64,6 +65,7 @@ class NewsCacheCleaner:
                     self.root / "NewsBot" / "CACHE",
                     self.root / "NewsBot" / "ANALYTICS" / "LEDGERS",
                     self.root / "NewsBot" / "ANALYTICS" / "STATS",
+                    self.root / "NewsBot" / "ANALYTICS" / "images",
                     self.root / "NewsBot" / "logs",
                 ]
             )

@@ -181,13 +181,21 @@ python -m unittest discover -s tests -v
   5. **Непрерывный плавающий `PeakEq` (`game_loop` 20 Гц, 0 I/O на тик):** `LiveAnalyticsManager.update_live_equity()` обновляет `peak_equity_usd` / `min_equity_usd` / `max_drawdown_*` по живым котировкам (throttled flush >= 5с при новом экстремуме) и выводит `PeakEq` в Telegram `📊 Analytics`, панели статуса и `summary_*.txt`.
   6. **Дисциплина сайза Paper (`NewsPaper/CFG/app.json`):** `risk_per_trade_usd = 10.0`, `max_notional_usd = 500.0` (снижение комиссионной нагрузки на пустых входах в 4 раза).
 
+### ADR-012: Абсолютный пик баланса (ATH строго по сделкам бота) и график движения эквити по образцу `HRON_3` (v4.4)
+- **Задача:** показывать в аналитике абсолютный пик баланса (ATH) и пик по закрытым сделкам строго по факту торговли бота (`start_balance + realized_pnl + unrealized_pnl`, без прямых запросов к общему балансу биржевого кошелька), а также отдавать в Telegram PNG-график кривой эквити по образцу `HRON_3`.
+- **Решение:**
+  1. Добавлен SRP-кэш 5-минутных слепков `NewsBot/ANALYTICS/equity_trajectory.py` (`EquitySnapshotStore`, `STATS/equity_snapshots_cache.json`, O(1) RAM таймер без I/O на тик, хранение 30 дней, слияние с историческими строками `trades_ledger_<slot>.csv`).
+  2. Добавлен генератор dark-theme графиков `NewsBot/ANALYTICS/plotter.py` (`matplotlib` Agg, `ANALYTICS/images/equity_curve_<slot>.png`, кривая эквити `#29B6F6`, линия старта, зелёно-красная заливка, золотой маркер ATH `★` + плашка, правая ось Net Profit, моноширинная сводка `ИТОГИ:` в левом верхнем углу, гарантированный `plt.close(fig)` и мягкий фоллбек при отсутствии `matplotlib`).
+  3. В `LiveAnalyticsManager` добавлены `peak_equity_ts_ms`, `min_equity_ts_ms`, `peak_realized_equity_usd` (с бэкфиллом из леджера и безопасной миграцией старых JSON), единый `on_live_tick()` (подключён в `NewsClusterRuntime.game_loop_step`), а в `NewsTelegramRouter` — кнопка `📈 График эквити` (`nb_an_chart`, рендер через `asyncio.to_thread` вне Hot Path) и обновлённая карточка `📊 Analytics` с ATH и разбивкой `Real / Float`.
+  4. В `requirements.txt` добавлен `matplotlib>=3.8.0`, в `clean_cache.py` — очистка `ANALYTICS/images/`.
+
 ---
 
-## Текущий статус прогресса разработки (`2026-11-30`)
+## Текущий статус прогресса разработки (`2026-12-01`)
 
-- **Архитектура и качество кода:** `113` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]` (`max=demo_news_parser.py`, `553` строки), юнит-тесты **`78/78 OK`**, живой бенчмарк `openai/gpt-oss-120b` **`7/7`**.
-- **Бумажный контур (`NewsPaper`):** v4.2 (`8801767`) накатан на Токио VPS; подготовлен точечный патч **v4.3** поверх `8801767` (чистый `fast_api` + `120b`, фильтр `Blogs`, Twitter-дедуп, ATR-выходы, плавающий `PeakEq`, `MFE`/`MAE`, полные тела в логах и сниженный сайз `\$10/\$500`).
+- **Архитектура и качество кода:** `116` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]`, юнит-тесты **`82/82 OK`**.
+- **Бумажный контур (`NewsPaper`):** v4.3.1 (чистый `fast_api` + `120b`, аудит 19ч лога `10/10` чистых пропусков) работает на Токио VPS; подготовлен патч **v4.4** с ATH-трекингом и графиком эквити в Telegram.
 - **Следующий этап:**
-  1. Накатить патч **v4.3** точечно на Токио VPS (`git fetch && git checkout origin/master -- ...`), проверить `--check` и перезапустить `news_paper.service` (при желании сбросить бумажный счёт в `$1,000.00` через `clean_cache.py --target paper -y`).
-  2. Снять чистую статистику будней (Пн–Пт) с полными телами новостей, `PeakEq` и `MFE`/`MAE` в леджере.
+  1. Накатить патч **v4.4** точечно на Токио VPS (`git fetch && git checkout origin/master -- ...` + `pip install matplotlib`), проверить `--check` и перезапустить `news_paper.service`.
+  2. Продолжать сбор живой статистики будней (Пн–Пт) и контролировать динамику через `📊 Analytics` → `📈 График эквити`.
   3. По итогам стабильного плюсового прогона на бумаге — переходить к запуску боевого `news_bot.service` (`HEDGE Mode`).

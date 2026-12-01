@@ -8,8 +8,9 @@ import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from NewsBot.ANALYTICS.equity_trajectory import EquitySnapshotStore
 from NewsBot.CORE.models import ClosedTrade, OpenPosition
 from NewsBot.EXECUTION.runtime_state_store import atomic_write_json
 
@@ -36,25 +37,54 @@ class LiveAnalyticsManager:
         self.storage_dir = Path(storage_dir)
         self.stats_dir = self.storage_dir / "STATS"
         self.ledgers_dir = self.storage_dir / "LEDGERS"
+        self.images_dir = self.storage_dir / "images"
         self.stats_dir.mkdir(parents=True, exist_ok=True)
         self.ledgers_dir.mkdir(parents=True, exist_ok=True)
+        self.images_dir.mkdir(parents=True, exist_ok=True)
 
         self.json_path = self.stats_dir / f"analytics_{self.strategy_id}.json"
         self.ledger_path = self.ledgers_dir / f"trades_ledger_{self.strategy_id}.csv"
         self.report_path = self.stats_dir / f"summary_{self.strategy_id}.txt"
+        self.snapshot_store = EquitySnapshotStore(self.stats_dir / "equity_snapshots_cache.json")
+        self._last_extrema_flush_mono: float = 0.0
         self.state: Dict[str, Any] = self._load_or_init(symbols or [])
+        self._sync_peak_with_snapshots()
+
+    def _sync_peak_with_snapshots(self) -> None:
+        st = self.state
+        snap_max = self.snapshot_store.get_max_recorded_equity(self.strategy_id)
+        if snap_max is not None and snap_max > float(st["peak_equity_usd"]):
+            st["peak_equity_usd"] = round(snap_max, 4)
+        ledger_pts = self.read_ledger_equity_points()
+        if ledger_pts:
+            ledger_max = max(eq for _, eq in ledger_pts)
+            if ledger_max > float(st.get("peak_realized_equity_usd", st["start_balance_usd"])):
+                st["peak_realized_equity_usd"] = round(ledger_max, 4)
+            if ledger_max > float(st["peak_equity_usd"]):
+                st["peak_equity_usd"] = round(ledger_max, 4)
 
     def _load_or_init(self, symbols: List[str]) -> Dict[str, Any]:
+        now_ms = int(time.time() * 1000)
         if self.json_path.exists():
             try:
                 loaded = json.loads(self.json_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict) and "start_balance_usd" in loaded:
+                    start_b = float(loaded["start_balance_usd"])
+                    cur_eq = float(loaded.get("current_equity_usd", start_b))
+                    realized_eq = round(start_b + float(loaded.get("realized_pnl_usd", 0.0)), 4)
+                    loaded.setdefault("peak_equity_usd", round(max(start_b, cur_eq, realized_eq), 4))
+                    loaded.setdefault("peak_equity_ts_ms", loaded.get("updated_ts_ms", loaded.get("started_ts_ms", now_ms)))
+                    loaded.setdefault("peak_realized_equity_usd", round(max(start_b, realized_eq), 4))
+                    loaded.setdefault("min_equity_usd", round(min(start_b, cur_eq), 4))
+                    loaded.setdefault("min_equity_ts_ms", loaded.get("updated_ts_ms", loaded.get("started_ts_ms", now_ms)))
+                    loaded["peak_equity_usd"] = round(
+                        max(float(loaded["peak_equity_usd"]), float(loaded["peak_realized_equity_usd"]), start_b), 4
+                    )
                     for sym in symbols:
                         loaded["per_coin"].setdefault(sym.upper(), self._empty_coin())
                     return loaded
             except Exception:
                 pass
-        now_ms = int(time.time() * 1000)
         return {
             "strategy_id": self.strategy_id,
             "mode": self.mode,
@@ -68,7 +98,10 @@ class LiveAnalyticsManager:
             "net_pnl_usd": 0.0,
             "roi_pct": 0.0,
             "peak_equity_usd": self.start_balance_usd,
+            "peak_equity_ts_ms": now_ms,
+            "peak_realized_equity_usd": self.start_balance_usd,
             "min_equity_usd": self.start_balance_usd,
+            "min_equity_ts_ms": now_ms,
             "max_drawdown_pct": 0.0,
             "max_drawdown_usd": 0.0,
             "trades_total": 0,
@@ -167,7 +200,13 @@ class LiveAnalyticsManager:
             if trade.side == "LONG"
             else ((trade.entry_price - trade.exit_price) / trade.entry_price) * 100.0
         )
-        self._update_equity_extrema(current_equity_usd)
+        realized_eq = round(self.start_balance_usd + float(st["realized_pnl_usd"]), 4)
+        if realized_eq > float(st.get("peak_realized_equity_usd", self.start_balance_usd)):
+            st["peak_realized_equity_usd"] = realized_eq
+        self._update_equity_extrema(current_equity_usd, now_ms=trade.exit_ts_ms)
+        self.snapshot_store.record_snapshot(
+            self.strategy_id, current_equity_usd, now_ms=trade.exit_ts_ms, force=True
+        )
         self._append_ledger_row(trade, move_pct, hold_sec, current_equity_usd)
         self.flush()
 
@@ -205,22 +244,48 @@ class LiveAnalyticsManager:
         st["unrealized_pnl_usd"] = round(total_unr, 4)
         self._update_equity_extrema(current_equity_usd)
 
-    def update_live_equity(self, current_equity_usd: float) -> bool:
-        """Мгновенное (0 I/O) обновление плавающего PeakEq / MinEq / MaxDD на каждом тике game_loop."""
+    def update_live_equity(self, current_equity_usd: float, now_ms: Optional[int] = None) -> bool:
+        """Мгновенное (0 I/O) обновление плавающего ATH (PeakEq) / MinEq / MaxDD на каждом тике game_loop."""
         st = self.state
         prev_peak = float(st["peak_equity_usd"])
         prev_min = float(st["min_equity_usd"])
-        self._update_equity_extrema(current_equity_usd)
+        self._update_equity_extrema(current_equity_usd, now_ms=now_ms)
         return float(st["peak_equity_usd"]) > prev_peak or float(st["min_equity_usd"]) < prev_min
 
-    def _update_equity_extrema(self, current_equity_usd: float) -> None:
+    def on_live_tick(
+        self,
+        current_equity_usd: float,
+        now_ms: Optional[int] = None,
+        has_open_positions: bool = False,
+    ) -> None:
+        """
+        Вызывается из game_loop_step на каждом тике (0 I/O в штатном режиме):
+        - при наличии открытых позиций мгновенно ловит плавающий ATH / MinEq и сбрасывает на диск не чаще раза в 5с;
+        - раз в 5 минут сохраняет слепок в EquitySnapshotStore для графика кривой эквити.
+        """
+        ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        if has_open_positions:
+            extrema_changed = self.update_live_equity(current_equity_usd, now_ms=ts_ms)
+            if extrema_changed:
+                now_mono = time.monotonic()
+                if (now_mono - self._last_extrema_flush_mono) >= 5.0:
+                    self.flush()
+                    self._last_extrema_flush_mono = now_mono
+        self.snapshot_store.record_snapshot(self.strategy_id, current_equity_usd, now_ms=ts_ms, force=False)
+
+    def _update_equity_extrema(self, current_equity_usd: float, now_ms: Optional[int] = None) -> None:
         st = self.state
+        ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
         eq = max(0.0, float(current_equity_usd))
         st["current_equity_usd"] = round(eq, 4)
         st["net_pnl_usd"] = round(eq - self.start_balance_usd, 4)
         st["roi_pct"] = round(((eq - self.start_balance_usd) / max(1e-9, self.start_balance_usd)) * 100.0, 2)
-        st["peak_equity_usd"] = round(max(float(st["peak_equity_usd"]), eq), 4)
-        st["min_equity_usd"] = round(min(float(st["min_equity_usd"]), eq), 4)
+        if eq > float(st["peak_equity_usd"]):
+            st["peak_equity_usd"] = round(eq, 4)
+            st["peak_equity_ts_ms"] = ts_ms
+        if eq < float(st["min_equity_usd"]):
+            st["min_equity_usd"] = round(eq, 4)
+            st["min_equity_ts_ms"] = ts_ms
         peak = float(st["peak_equity_usd"])
         if peak > 0.0:
             dd_usd = max(0.0, peak - eq)
@@ -229,7 +294,37 @@ class LiveAnalyticsManager:
                 st["max_drawdown_pct"] = round(dd_pct, 2)
             if dd_usd > float(st["max_drawdown_usd"]):
                 st["max_drawdown_usd"] = round(dd_usd, 4)
-        st["updated_ts_ms"] = int(time.time() * 1000)
+        st["updated_ts_ms"] = ts_ms
+
+    def read_ledger_equity_points(self) -> List[Tuple[int, float]]:
+        """Читает исторические точки (exit_ts_ms, equity_after_usd) из CSV-леджера для построения графика."""
+        if not self.ledger_path.exists():
+            return []
+        points: List[Tuple[int, float]] = []
+        try:
+            with self.ledger_path.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.reader(fh)
+                header = next(reader, None)
+                if not header:
+                    return []
+                hdr_low = [h.strip().lower() for h in header]
+                if "exit_utc" not in hdr_low or "equity_after_usd" not in hdr_low:
+                    return []
+                exit_idx = hdr_low.index("exit_utc")
+                eq_idx = hdr_low.index("equity_after_usd")
+                for row in reader:
+                    if len(row) <= max(exit_idx, eq_idx):
+                        continue
+                    try:
+                        dt = datetime.strptime(row[exit_idx].strip(), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                        eq_val = float(row[eq_idx].strip())
+                        points.append((int(dt.timestamp() * 1000), round(eq_val, 4)))
+                    except (ValueError, TypeError):
+                        continue
+        except Exception:
+            return []
+        points.sort(key=lambda x: x[0])
+        return points
 
     _LEDGER_HEADER = [
         "entry_utc", "exit_utc", "symbol", "side", "qty", "entry_price", "exit_price",
@@ -286,10 +381,14 @@ class LiveAnalyticsManager:
     def flush(self) -> None:
         atomic_write_json(self.json_path, self.state)
         st = self.state
+        peak_real = float(st.get("peak_realized_equity_usd", st["start_balance_usd"]))
+        peak_roi = ((float(st["peak_equity_usd"]) - float(st["start_balance_usd"])) / max(1e-9, float(st["start_balance_usd"]))) * 100.0
         lines = [
             f"=== NewsImpulse Analytics [{st['mode']}] {st['strategy_id']} ===",
             f"Start: ${st['start_balance_usd']:,.2f} | Equity: ${st['current_equity_usd']:,.2f} | Net PnL: ${st['net_pnl_usd']:+,.2f} ({st['roi_pct']:+.2f}%)",
-            f"MaxDD: {st['max_drawdown_pct']:.2f}% (${st['max_drawdown_usd']:,.2f}) | PeakEq: ${st['peak_equity_usd']:,.2f} | MinEq: ${st['min_equity_usd']:,.2f}",
+            f"Realized: ${st['realized_pnl_usd']:+,.2f} | Float: ${st['unrealized_pnl_usd']:+,.2f}",
+            f"ATH | PeakEq: ${st['peak_equity_usd']:,.2f} ({peak_roi:+.2f}%) | ClosedPeakEq: ${peak_real:,.2f} | MinEq: ${st['min_equity_usd']:,.2f}",
+            f"MaxDD: {st['max_drawdown_pct']:.2f}% (${st['max_drawdown_usd']:,.2f})",
             f"Trades: {st['trades_total']} | WR: {st['winrate_pct']:.1f}% | PF: {st['profit_factor']:.2f} | Fees: -${abs(st['total_fees_usd']):,.2f}",
             f"Hold (sec): min={st['hold_min_sec']} avg={st['hold_avg_sec']} max={st['hold_max_sec']}",
             f"Exit reasons: {st['exit_reasons']}",

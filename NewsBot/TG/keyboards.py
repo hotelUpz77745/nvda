@@ -27,6 +27,9 @@ def get_analytics_inline_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
+                InlineKeyboardButton(text="📈 График эквити", callback_data="nb_an_chart"),
+            ],
+            [
                 InlineKeyboardButton(text="📝 Trades Ledger (.csv)", callback_data="nb_an_csv"),
                 InlineKeyboardButton(text="📄 Summary (.txt)", callback_data="nb_an_txt"),
             ],
