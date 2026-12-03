@@ -152,6 +152,11 @@ class EntityWatchlistMapper:
             if not sym_triggers:
                 continue
 
+            # Защита от длинных статей/месячных отчётов, где тикер упомянут мимоходом в глубине текста
+            max_off = self.cfg.max_entity_offset_chars
+            if max_off is not None and sym not in raw_sym_set and first_pos > max_off:
+                continue
+
             # Проверка proximity между сущностью и триггерным словом
             close_triggers: List[PatternHit[str]] = []
             if sym_aliases:

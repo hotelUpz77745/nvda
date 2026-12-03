@@ -36,6 +36,7 @@ from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
 from NewsBot.PREFILTER.entity_mapper import EntityWatchlistMapper
+from NewsBot.PREFILTER.news_memory_store import NewsMemoryStore
 from NewsBot.SERVICES.armor_bundle import NewsOperationalArmor
 from NewsBot.SERVICES.position_reconciler import PositionReconcileConfig, PositionReconciliationService
 from NewsBot.TELEMETRY.zmq_publisher import TelemetryZmqConfig, ZmqTelemetryPublisher
@@ -431,6 +432,21 @@ class NewsClusterRuntime:
             )
             prefilter = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter)
             classifier = ClassifierFactory.create(passport.classifier)
+            nm_cfg = passport.news_memory
+            news_memory = (
+                NewsMemoryStore(
+                    cache_file=analytics_dir / "STATS" / f"news_memory_{slot_id}.json",
+                    retention_hours=nm_cfg.retention_hours,
+                    max_items_per_symbol=nm_cfg.max_items_per_symbol,
+                    max_total_items=nm_cfg.max_total_items,
+                    prompt_max_items=nm_cfg.prompt_max_items,
+                    prompt_max_chars=nm_cfg.prompt_max_chars,
+                    exact_story_dedup_hours=nm_cfg.exact_story_dedup_hours,
+                    exact_story_similarity_ratio=nm_cfg.exact_story_similarity_ratio,
+                )
+                if nm_cfg.enabled
+                else None
+            )
 
             orch = NewsTradingOrchestrator(
                 passport=passport,
@@ -441,6 +457,7 @@ class NewsClusterRuntime:
                 order_cache=order_cache,
                 broker=broker,
                 telemetry_publisher=telemetry_pub,
+                news_memory=news_memory,
             )
             if isinstance(broker, BinanceFuturesProdBroker):
                 broker.on_position_sync = (

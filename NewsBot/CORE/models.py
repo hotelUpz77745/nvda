@@ -60,6 +60,7 @@ class PrefilterMatch:
     hard_rule_reason: Optional[str]
     prefilter_ts_ms: int
     symbol_terms: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
+    memory_context: str = ""
 
     def terms_for(self, symbol: str) -> Tuple[str, ...]:
         sym_u = symbol.upper().strip()
@@ -83,6 +84,7 @@ class ClassificationVerdict:
     reason: str
     is_price_recap: bool = False
     entity_match: bool = True
+    is_novel_catalyst: bool = True
 
 
 @dataclass(frozen=True, slots=True)

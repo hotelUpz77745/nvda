@@ -47,6 +47,21 @@ class PrefilterConfig:
     sec_8k_hard_rule_items: Tuple[str, ...]
     hard_long_phrases: Tuple[str, ...]
     hard_short_phrases: Tuple[str, ...]
+    max_entity_offset_chars: Optional[int] = 420
+
+
+@dataclass(frozen=True, slots=True)
+class NewsMemoryConfig:
+    """Конфигурация персистентной 72ч памяти новостной ленты (привязка к монетам + кросс-темы + чистка хвоста)."""
+
+    enabled: bool = True
+    retention_hours: float = 72.0
+    max_items_per_symbol: int = 40
+    max_total_items: int = 250
+    prompt_max_items: int = 6
+    prompt_max_chars: int = 900
+    exact_story_dedup_hours: float = 24.0
+    exact_story_similarity_ratio: float = 0.86
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +99,7 @@ class ClassifierConfig:
     fast_api_idle_warmup_sec: float = 20.0
     fast_api_enforce_entity_match: bool = True
     fast_api_block_price_recap: bool = True
+    fast_api_block_non_novel: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +181,7 @@ class EarlyNoFollowConfig:
     check_after_sec: float
     min_favorable_move_ratio: float
     min_favorable_atr_multiplier: float = 0.0
+    adverse_cut_loss_ratio: Optional[float] = None
     mid_hold_check_sec: Optional[float] = None
     mid_hold_min_profit_ratio: float = 0.0
 
@@ -220,6 +237,7 @@ class NewsStrategyPassport:
     passport_tier: str = "PROD_MIN"
     required_env_keys: Tuple[str, ...] = ()
     feeds_override: Dict[str, Any] = None  # type: ignore[assignment]
+    news_memory: NewsMemoryConfig = NewsMemoryConfig()
 
 
 class StrictConfigLoader:
@@ -324,12 +342,26 @@ class StrictConfigLoader:
             )
 
         pf_raw = raw["prefilter"]
+        max_ent_off = pf_raw["max_entity_offset_chars"]
         prefilter = PrefilterConfig(
             proximity_max_chars=int(pf_raw["proximity_max_chars"]),
             negation_window_chars=int(pf_raw["negation_window_chars"]),
             sec_8k_hard_rule_items=tuple(str(i).strip() for i in pf_raw["sec_8k_hard_rule_items"]),
             hard_long_phrases=tuple(str(p).strip() for p in pf_raw["hard_long_phrases"]),
             hard_short_phrases=tuple(str(p).strip() for p in pf_raw["hard_short_phrases"]),
+            max_entity_offset_chars=int(max_ent_off) if max_ent_off is not None else None,
+        )
+
+        nm_raw = raw["news_memory"]
+        news_memory = NewsMemoryConfig(
+            enabled=bool(nm_raw["enabled"]),
+            retention_hours=float(nm_raw["retention_hours"]),
+            max_items_per_symbol=int(nm_raw["max_items_per_symbol"]),
+            max_total_items=int(nm_raw["max_total_items"]),
+            prompt_max_items=int(nm_raw["prompt_max_items"]),
+            prompt_max_chars=int(nm_raw["prompt_max_chars"]),
+            exact_story_dedup_hours=float(nm_raw["exact_story_dedup_hours"]),
+            exact_story_similarity_ratio=float(nm_raw["exact_story_similarity_ratio"]),
         )
 
         cl_raw = raw["classifier"]
@@ -365,6 +397,7 @@ class StrictConfigLoader:
             fast_api_idle_warmup_sec=float(cl_raw["fast_api_idle_warmup_sec"]),
             fast_api_enforce_entity_match=bool(cl_raw["fast_api_enforce_entity_match"]),
             fast_api_block_price_recap=bool(cl_raw["fast_api_block_price_recap"]),
+            fast_api_block_non_novel=bool(cl_raw["fast_api_block_non_novel"]),
         )
 
         mg_raw = raw["microstructure_gate"]
@@ -454,6 +487,9 @@ class StrictConfigLoader:
                 check_after_sec=float(nf_raw["check_after_sec"]),
                 min_favorable_move_ratio=float(nf_raw["min_favorable_move_ratio"]),
                 min_favorable_atr_multiplier=float(nf_raw["min_favorable_atr_multiplier"]),
+                adverse_cut_loss_ratio=(
+                    float(nf_raw["adverse_cut_loss_ratio"]) if nf_raw["adverse_cut_loss_ratio"] is not None else None
+                ),
                 mid_hold_check_sec=(
                     float(nf_raw["mid_hold_check_sec"]) if nf_raw["mid_hold_check_sec"] is not None else None
                 ),
@@ -494,6 +530,7 @@ class StrictConfigLoader:
             passport_tier=str(raw["passport_tier"]).strip().upper(),
             required_env_keys=tuple(str(k).strip() for k in raw["required_env_keys"] if str(k).strip()),
             feeds_override=dict(raw["feeds_override"]) if isinstance(raw["feeds_override"], dict) else {},
+            news_memory=news_memory,
         )
         cls._validate_passport(passport)
         return passport

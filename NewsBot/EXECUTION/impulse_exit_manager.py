@@ -143,14 +143,15 @@ class ImpulseExitManager:
             ):
                 return updated_pos, "TAKE_PROFIT"
 
-        # 6. Early No-Follow-Through (ATR-адаптивный срез мёртвой новости + 5-мин контроль застрявшего минуса)
+        # 6. Early No-Follow-Through (ATR-адаптивный срез мёртвой/ушедшей в минус новости + 15м контроль тишины)
         nf_cfg = self.cfg.early_no_follow_through
         elapsed_sec = max(0.0, (ts_ms - updated_pos.entry_ts_ms) / 1000.0)
         if nf_cfg.enabled and elapsed_sec >= nf_cfg.check_after_sec:
             atr_ratio = (atr_val / pos.entry_price) if (atr_val > 0.0 and pos.entry_price > 0.0) else 0.0
             req_move = max(nf_cfg.min_favorable_move_ratio, nf_cfg.min_favorable_atr_multiplier * atr_ratio)
             if peak_profit_ratio < req_move:
-                return updated_pos, "NO_FOLLOW_THROUGH"
+                if nf_cfg.adverse_cut_loss_ratio is None or cur_profit_ratio <= -abs(nf_cfg.adverse_cut_loss_ratio):
+                    return updated_pos, "NO_FOLLOW_THROUGH"
         if (
             nf_cfg.enabled
             and nf_cfg.mid_hold_check_sec is not None

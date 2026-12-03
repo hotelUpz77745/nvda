@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import inspect
 import os
 import time
@@ -46,8 +47,18 @@ _INSTITUTIONAL_SYSTEM_PROMPT = (
     "3. NO ROUTINE/EXPECTED DISCLOSURES: Strategy (MSTR) buys BTC almost every Monday — routine weekly purchases under $500M (or < 1% of existing holdings) are priced-in noise -> side='NEUTRAL', impact_score<=4.\n"
     "4. CORPORATE PR / COMPLIANCE != GOVERNMENT SANCTIONS: A company voluntarily announcing internal 'national security', 'export-control compliance measures', or hiring a Chief Compliance Officer is defensive PR -> side='NEUTRAL', impact_score<=4. Only actual US government/BIS/DOJ bans, charges, or sanctions are bearish Tier-1 shocks!\n"
     "5. NO EDITORIAL / OPINION / SPECULATION / SCHEDULED HEARINGS / UNCONFIRMED RUMORS -> side='NEUTRAL', is_rumor=true if unconfirmed, impact_score<=4.\n"
+    "6. NOVELTY VS REHASH / RETROSPECTIVES / MONTHLY REPORTS (CRITICAL — CHECK RECENT NEWS MEMORY & CurrentUTC): "
+    "You are given RECENT NEWS MEMORY (last 72h already known to the market) and CurrentUTC. "
+    "If the incoming headline/body is a rehash, magazine/newspaper feature column, summary of a prior-day hearing/testimony "
+    "(e.g. 'following 11-hour closed-door questioning', 'in a summary of Tuesday's interview', 'declined to reaffirm'), "
+    "historical background ('date back to 2024', 'under the Biden administration'), or a monthly/weekly research recap "
+    "(e.g. 'November 2026', 'monthly research', past-tense mention of an old event like 'CEO left and came back') "
+    "-> is_novel_catalyst=false, side='NEUTRAL', impact_score<=4! "
+    "HOWEVER, if a BRAND-NEW confirmed official escalation or major new quantitative shock occurs that is NOT already in RECENT NEWS MEMORY "
+    "(e.g., DOJ formally issues NEW subpoenas; official regulator/Comptroller confirms a formal probe to Congress for the first time; "
+    "stablecoin supply suddenly crashes 38% alongside a new probe; brand-new export ban or SEC lawsuit) -> is_novel_catalyst=true!\n"
     "Return STRICT JSON ONLY:\n"
-    '{"side":"LONG"|"SHORT"|"NEUTRAL","confidence_ratio":0.0,"impact_score":1,"is_rumor":false,"is_price_recap":false,"entity_match":true,"reason":"short_max_8_words"}'
+    '{"side":"LONG"|"SHORT"|"NEUTRAL","confidence_ratio":0.0,"impact_score":1,"is_rumor":false,"is_price_recap":false,"entity_match":true,"is_novel_catalyst":true,"reason":"short_max_8_words"}'
 )
 
 
@@ -175,16 +186,19 @@ class FastApiLlmClassifier(BaseNewsClassifier):
     def _build_payload(self, match: PrefilterMatch, symbol: str) -> Dict[str, Any]:
         ev = match.event
         now_ms = self._now_ms_fn()
+        now_utc_s = datetime.datetime.fromtimestamp(now_ms / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         age_sec = max(0.0, (now_ms - int(ev.source_ts_ms)) / 1000.0)
         terms = ", ".join(match.terms_for(symbol)[:6]) or "none"
         sec_info = f"{ev.sec_form_type}({','.join(ev.sec_items)})" if ev.sec_form_type else "none"
         body_clean = " ".join((ev.body or "").split())
         title_clean = " ".join((ev.title or "").split())
         body_part = f"\nBody: {body_clean[:1000]}" if (body_clean and body_clean.lower() != title_clean.lower()) else ""
+        mem_part = f"\n{match.memory_context}\n" if (match.memory_context and match.memory_context.strip()) else "\n"
         user_msg = (
-            f"Symbol: {symbol}\n"
+            f"CurrentUTC: {now_utc_s} | Symbol: {symbol}\n"
             f"Source: {ev.source}" + (f" ({ev.author})" if ev.author else "") + f" | AgeSec: {age_sec:.1f}\n"
-            f"MatchedTerms: {terms} | SEC8K: {sec_info}\n"
+            f"MatchedTerms: {terms} | SEC8K: {sec_info}"
+            f"{mem_part}"
             f"Title: {title_clean[:300]}{body_part}"
         )
         model_name = self.cfg.fast_api_model or "openai/gpt-oss-120b"
@@ -256,6 +270,7 @@ class FastApiLlmClassifier(BaseNewsClassifier):
         is_rumor = bool(parsed.get("is_rumor", False))
         is_price_recap = bool(parsed.get("is_price_recap", False))
         entity_match = bool(parsed.get("entity_match", True))
+        is_novel_catalyst = bool(parsed.get("is_novel_catalyst", True))
         reason = str(parsed.get("reason") or "fast_api_json")
 
         # Жёсткие программные барьеры поверх ответа модели (управляются из паспорта!)
@@ -267,6 +282,10 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             side = "NEUTRAL"
             impact = min(impact, 3)
             reason = f"price_recap:{reason}"
+        elif self.cfg.fast_api_block_non_novel and not is_novel_catalyst and side != "NEUTRAL":
+            side = "NEUTRAL"
+            impact = min(impact, 4)
+            reason = f"not_novel:{reason}"
 
         return ClassificationVerdict(
             symbol=sym_u,
@@ -279,4 +298,5 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             reason=reason,
             is_price_recap=is_price_recap,
             entity_match=entity_match,
+            is_novel_catalyst=is_novel_catalyst,
         )

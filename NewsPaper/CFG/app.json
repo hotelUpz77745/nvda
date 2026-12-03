@@ -79,7 +79,21 @@
         "01KWY8AA9Y1H62Z34JVJ8P1KZ1",
         "01JQ71M21G1Z8FBJM8XPGJZHMB"
       ],
-      "_desc_stream_ids": "Список streamIds Synoptic (Trump Truth Social, White House, Tariffs, Crypto, PACER, Listings и др.)"
+      "_desc_stream_ids": "Список streamIds Synoptic (Trump Truth Social, White House, Tariffs, Crypto, PACER, Listings и др.)",
+      "ignore_title_prefixes": [
+        "FORTUNE:",
+        "THEHILL.COM:",
+        "NYPOST:",
+        "WASHINGTONPOST:",
+        "FOXNEWS.COM:",
+        "NYTIMES:",
+        "CBSNEWS:",
+        "ABCNEWS:",
+        "NBCNEWS:",
+        "POLITICO:",
+        "BUSINESSINSIDER:"
+      ],
+      "_desc_ignore_title_prefixes": "Газетно-журнальные колонки Synoptic, отбрасываемые на входе (0 альфы, длинные рекапы с лагом написания статьи)"
     },
     "sec_edgar": {
       "enabled": true,

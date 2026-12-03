@@ -189,13 +189,27 @@ python -m unittest discover -s tests -v
   3. В `LiveAnalyticsManager` добавлены `peak_equity_ts_ms`, `min_equity_ts_ms`, `peak_realized_equity_usd` (с бэкфиллом из леджера и безопасной миграцией старых JSON), единый `on_live_tick()` (подключён в `NewsClusterRuntime.game_loop_step`), а в `NewsTelegramRouter` — кнопка `📈 График эквити` (`nb_an_chart`, рендер через `asyncio.to_thread` вне Hot Path) и обновлённая карточка `📊 Analytics` с ATH и разбивкой `Real / Float`.
   4. В `requirements.txt` добавлен `matplotlib>=3.8.0`, в `clean_cache.py` — очистка `ANALYTICS/images/`.
 
+### ADR-013: Патч v4.5 («Бронебойный поезд») — 72ч персистентная память ленты (`NewsMemoryStore`), барьер новизны `is_novel_catalyst`, чистка газетных колонок `Synoptic` и калибровка выходов под 5–45м физику
+- **Проблемы, вскрытые форензиком 58ч живого лога (`recent_tail_1000 (48).log`, `0/4` сделок, `-\$4.26`):**
+  1. **Амнезия LLM (4 ложных входа/пересказа):** без памяти прошлых суток ИИ оценивал пересказы как новые шоки (`FORTUNE` `L193`, утренний пересказ вчерашнего допроса `L388`, историческая статья WSJ `DATE BACK TO 2024` с `age=27.3s` `L936`, месячный отчёт `Pyth November 2026` с Nvidia на ~900-м символе `L989`).
+  2. **Блокировка 2 из 3 реальных шоков порогом 1-го тика стакана (`THIN_TOP_BOOK = \$5,000`):** `L339` (`NVDA DOJ subpoenas`, `top=\$2,081`, спред `0.006%`, реальный ход `+\$2.18%` / `ALPHA -1.63%`) и `L537` (`WLFI CoinDesk USOCC`, `top=\$3,705`, реальный ход `+1.68%` / `ALPHA -1.29%`) были заблокированы при размере ордера всего `\$500`.
+  3. **90-секундный срез `NO_FOLLOW_THROUGH` и далёкий трейлинг `+3% / 4%`:** бот идеально зашёл в `L490` (`WLFI USD1 -38% + OCC`), но сам закрыл его в `-\$1.59` на 90-й секунде за 11 минут до обвала `-2.68%..-5.07%` (`ALPHA -5.0%`, `MAE -0.22%`).
+- **Решение:**
+  1. **Персистентная 72ч память ленты (`NewsBot/PREFILTER/news_memory_store.py`, `STATS/news_memory_<slot>.json`):** сохраняет все события после `Tier-0` (включая `STALE`/`EDITORIAL`), автоматически вычищает хвост старше `72ч`, использует монету как сильный ориентир + тематический кросс-поиск по токенам; два уровня защиты: быстрый `MEMORY_DUP` (`24ч`, `>= 86%`, 0 токенов, обходит `SEC 8-K` и противоположные действия) и компактный блок `RECENT NEWS MEMORY` (`<= 6` строк / `900` символов) + `CurrentUTC` в промпт LLM.
+  2. **Барьер новизны `is_novel_catalyst` (`FastApiLlmClassifier` + `ClassificationVerdict`):** Rule #6 против ретроспектив/пересказов/месячных отчётов с сохранением реальных новых эскалаций + программный сброс `fast_api_block_non_novel: true` (`not_novel:* -> NEUTRAL`).
+  3. **Чистка газетных колонок и лонгридов ДО LLM:** `SynopticConfig.ignore_title_prefixes` (`FORTUNE:`, `THEHILL.COM:`, `NYPOST:`, `WASHINGTONPOST:`, `FOXNEWS.COM:`, `NYTIMES:`, `CBSNEWS:` и др. в `NewsBot`/`NewsPaper` `app.json`) + `PrefilterConfig.max_entity_offset_chars = 420` в `EntityWatchlistMapper` (мгновенно режет `Pyth November 2026`).
+  4. **Калибровка `MicrostructureGate` и `ImpulseExitManager` (все 5 паспортов):** `min_top_book_notional_usd = \$1,000`, `max_event_age_ms = 15,000ms` (breaking; `SEC 8-K = 90,000ms`); двухуровневый `EarlyNoFollowThrough` (`check_after_sec = 300s` с `adverse_cut_loss_ratio = 0.0025` — режет на 5м только ушедшие в минус фейки, не убивая стоящие в нуле шоки; `mid_hold_check_sec = 900s` при `+0.15%`), `breakeven = +1.0% / 1.2xATR`, `trailing = +1.2% / 0.8%`, `max_hold_sec = 2700s` (`45` мин).
+- **Верификация (хронологический живой реплей-бэктест по всем 220 новостям из лога `48` на живом `openai/gpt-oss-120b` + реальных 1m-свечах Binance Futures, `\$500` notional, реальные комиссии и слип):**
+  - Было (`v4.4` на сервере): `4` сделки, WR `0%`, **`-\$4.26`**, худшая `-\$1.94`.
+  - Стало (`v4.5` реплей): `4` сделки (`L338 NVDA DOJ +\$7.72`, `L387 -\$0.05`, `L489 WLFI +\$11.89`, `L537 WLFI -\$0.04`), **`+\$19.52` (`+1.95%` за 58ч)**, худший убыток **`-\$0.05`**.
+
 ---
 
-## Текущий статус прогресса разработки (`2026-12-01`)
+## Текущий статус прогресса разработки (`2026-12-03`)
 
-- **Архитектура и качество кода:** `116` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]`, юнит-тесты **`82/82 OK`**.
-- **Бумажный контур (`NewsPaper`):** v4.3.1 (чистый `fast_api` + `120b`, аудит 19ч лога `10/10` чистых пропусков) работает на Токио VPS; подготовлен патч **v4.4** с ATH-трекингом и графиком эквити в Telegram.
+- **Архитектура и качество кода:** `118` Python-файлов, аудит протокола `bad_lines=[]`, `bad_headers=[]`, `bad_inline_imports=[]` (`max=config_loader.py`, `590` строк), юнит-тесты **`86/86 OK`**.
+- **Бумажный контур (`NewsPaper`):** подготовлен и проверен живым реплей-бэктестом пакет **v4.5** (`NewsMemoryStore` 72ч + `is_novel_catalyst` + чистка `Synoptic`/лонгридов + `min_top_book=\$1,000` + `age<=15s` + 5–45м выходы).
 - **Следующий этап:**
-  1. Накатить патч **v4.4** точечно на Токио VPS (`git fetch && git checkout origin/master -- ...` + `pip install matplotlib`), проверить `--check` и перезапустить `news_paper.service`.
-  2. Продолжать сбор живой статистики будней (Пн–Пт) и контролировать динамику через `📊 Analytics` → `📈 График эквити`.
+  1. Накатить патч **v4.5** точечно на Токио VPS (`git fetch && git checkout origin/master -- ...`), проверить `--check` и перезапустить `news_paper.service`.
+  2. Собрать чистую боевую статистику на бумаге с работающей 72ч памятью `STATS/news_memory_news_impulse_paper.json` и графиком эквити в Telegram.
   3. По итогам стабильного плюсового прогона на бумаге — переходить к запуску боевого `news_bot.service` (`HEDGE Mode`).

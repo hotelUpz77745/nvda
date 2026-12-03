@@ -123,6 +123,14 @@ class TestSignalAtomicityAndCooldowns(unittest.TestCase):
             passport = dataclasses.replace(
                 passport,
                 microstructure_gate=dataclasses.replace(passport.microstructure_gate, orderbook_guards_enabled=False),
+                exit_management=dataclasses.replace(
+                    passport.exit_management,
+                    early_no_follow_through=dataclasses.replace(
+                        passport.exit_management.early_no_follow_through,
+                        check_after_sec=90.0,
+                        adverse_cut_loss_ratio=None,
+                    ),
+                ),
             )
             spec_mgr = SpecManager.from_cache_file(bot_dir / "CACHE" / "specifications.json")
 

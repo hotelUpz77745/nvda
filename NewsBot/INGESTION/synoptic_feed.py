@@ -55,11 +55,14 @@ class SynopticConfig:
     reconnect_min_sec: float
     reconnect_max_sec: float
     stream_ids: Tuple[str, ...] = ()
+    ignore_title_prefixes: Tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "SynopticConfig":
         raw_ids = raw["stream_ids"]
         s_ids = tuple(str(x).strip() for x in raw_ids if str(x).strip()) if isinstance(raw_ids, list) else ()
+        raw_ign = raw["ignore_title_prefixes"]
+        ign_p = tuple(str(x).strip().upper() for x in raw_ign if str(x).strip()) if isinstance(raw_ign, list) else ()
         return cls(
             enabled=bool(raw["enabled"]),
             ws_url=str(raw["ws_url"]).strip(),
@@ -68,6 +71,7 @@ class SynopticConfig:
             reconnect_min_sec=float(raw["reconnect_min_sec"]),
             reconnect_max_sec=float(raw["reconnect_max_sec"]),
             stream_ids=s_ids,
+            ignore_title_prefixes=ign_p,
         )
 
 
@@ -101,7 +105,11 @@ class SynopticWsFeed(BaseNewsFeed):
         self._session: Optional[aiohttp.ClientSession] = None
 
     @staticmethod
-    def parse_payload(payload: Any, recv_ts_ms: Optional[int] = None) -> Optional[NewsEvent]:
+    def parse_payload(
+        payload: Any,
+        recv_ts_ms: Optional[int] = None,
+        ignore_title_prefixes: Tuple[str, ...] = (),
+    ) -> Optional[NewsEvent]:
         if not isinstance(payload, dict):
             return None
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
@@ -110,6 +118,10 @@ class SynopticWsFeed(BaseNewsFeed):
         title, body = _clean_synoptic_title_body(raw_title, raw_body)
         if not title and not body:
             return None
+        if ignore_title_prefixes:
+            title_u = title.upper()
+            if any(title_u.startswith(pref) for pref in ignore_title_prefixes):
+                return None
         now_ms = int(recv_ts_ms) if recv_ts_ms is not None else int(time.time() * 1000)
         src_ts_ms = _parse_iso_or_ms(
             data.get("publishedAt") or data.get("timestamp") or data.get("createdAt"),
@@ -189,7 +201,11 @@ class SynopticWsFeed(BaseNewsFeed):
                                             "(подпишитесь на нужные free-стримы на synoptic.com/p/marketplace/streams). Повтор через 60с."
                                         )
                                     continue
-                                ev = self.parse_payload(payload, recv_ts_ms=recv_ms)
+                                ev = self.parse_payload(
+                                    payload,
+                                    recv_ts_ms=recv_ms,
+                                    ignore_title_prefixes=self.cfg.ignore_title_prefixes,
+                                )
                                 if ev is not None:
                                     self.events_emitted += 1
                                     await on_event(ev)

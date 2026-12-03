@@ -336,12 +336,12 @@ class TestV43MondayForensics(unittest.TestCase):
                 source_event_id="ev1",
                 source_feed="synoptic",
                 hot_path_latency_ms=120.0,
-                entry_atr=1.0,
+                entry_atr=3.0,
                 source_title="NVDA breaking catalyst",
             )
             self.assertTrue(asyncio.run(broker.submit_entry_order(plan)))
 
-            # Simulate floating spike to $102.5 (+$12.50 unrealized -> floating equity ~$1,012.25, below 3% BE/trailing)
+            # Simulate floating spike to $102.5 (+$12.50 unrealized -> floating equity ~$1,012.25, below 1.2xATR=3.6% BE)
             broker.on_book_ticker(BookTickerTick("NVDAUSDT", 102.5, 100.0, 102.5, 100.0, 1_010_000))
             changed = analytics.update_live_equity(broker.get_equity_usd())
             self.assertTrue(changed)

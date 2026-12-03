@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import time
 from typing import Any, Callable, Dict, Optional, Sequence
@@ -26,6 +27,7 @@ from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
 from NewsBot.PREFILTER.entity_mapper import EntityWatchlistMapper
+from NewsBot.PREFILTER.news_memory_store import NewsMemoryStore
 
 
 def _fmt_utc_ms(ts_ms: int) -> str:
@@ -71,6 +73,7 @@ class NewsTradingOrchestrator:
         telemetry_publisher: Optional[Any] = None,
         fsm: Optional[PositionFsmManager] = None,
         delisting_lookup: Optional[Callable[[str], Optional[Any]]] = None,
+        news_memory: Optional[NewsMemoryStore] = None,
         now_ms_fn: Callable[[], int] = lambda: int(time.time() * 1000),
     ):
         self.passport = passport
@@ -87,6 +90,7 @@ class NewsTradingOrchestrator:
             now_ms_fn=now_ms_fn,
         )
         self.delisting_lookup = delisting_lookup
+        self.news_memory: Optional[NewsMemoryStore] = news_memory
         self._now_ms_fn = now_ms_fn
         self.logger = UnifiedLogger(f"NewsOrchestrator[{passport.strategy_id}]")
         self._pre_llm_nlp: Optional[LocalFinancialNlpScorer] = (
@@ -148,6 +152,7 @@ class NewsTradingOrchestrator:
         self,
         event: NewsEvent,
         primary_symbol: str,
+        matched_symbols: Sequence[str],
         matched_terms: Sequence[str],
         prefilter_ts_ms: int,
         now_ms: int,
@@ -158,7 +163,11 @@ class NewsTradingOrchestrator:
         txt_s = _fmt_headline_body(event)
         is_8k = self.gate.is_sec_8k(event)
 
-        def _drop(stage: str, status: str, reason: str) -> PipelineOutcome:
+        def _drop(stage: str, status: str, reason: str, remember: bool = False) -> PipelineOutcome:
+            if remember and self.news_memory is not None:
+                self.news_memory.record_event(
+                    event, primary_symbol, matched_symbols, decision=stage, now_ms=now_ms, force_flush=False
+                )
             self.stats["pre_llm_dropped"] += 1
             self.logger.info(
                 f"[PIPE_GUARD] ev={ev_short} sym={primary_symbol} feed={feed_s} "
@@ -178,10 +187,10 @@ class NewsTradingOrchestrator:
         if self.fsm.is_pending(primary_symbol):
             return _drop("FSM_PENDING", "SKIPPED_FSM", "FSM_PENDING_LOCKED")
 
-        # 3. Свежесть новости ДО LLM (30с breaking / 90с SEC 8-K)
+        # 3. Свежесть новости ДО LLM (15с breaking / 90с SEC 8-K) — пишем в память, чтобы знать историю!
         fresh_ok, fresh_reason, _ = self.gate.check_event_freshness(event, now_ms=now_ms)
         if not fresh_ok:
-            return _drop("STALE", "BLOCKED_GATE", fresh_reason)
+            return _drop("STALE", "BLOCKED_GATE", fresh_reason, remember=True)
 
         # 4. Щиты экономии токенов (открытая позиция 5м, быстрое закрытие 5м, эхо NEUTRAL 90с)
         cd_ok, cd_stage, cd_reason = self.gate.check_pre_llm_cooldowns(
@@ -196,15 +205,20 @@ class NewsTradingOrchestrator:
         if not cd_ok:
             return _drop(cd_stage, "DROPPED_COOLDOWN", cd_reason)
 
-        # 5. Editorial / Price-Recap пре-фильтр ДО LLM (экономит токены и в pure fast_api, и в hybrid)
+        # 5. Editorial / Price-Recap / 24ч Memory-Dup пре-фильтр ДО LLM (0 токенов)
         if self._pre_llm_nlp is not None and not is_8k:
             is_ed, ed_reason = self._pre_llm_nlp.detect_editorial(event.title, event.body, allow_question_filter=True)
             if is_ed:
-                return _drop("EDITORIAL", "DROPPED_EDITORIAL", ed_reason or "editorial_filter")
+                return _drop("EDITORIAL", "DROPPED_EDITORIAL", ed_reason or "editorial_filter", remember=True)
             if self.passport.classifier.fast_api_block_price_recap:
                 is_recap, recap_reason = self._pre_llm_nlp.detect_price_recap(event.title, event.body)
                 if is_recap:
-                    return _drop("PRICE_RECAP", "DROPPED_RECAP", recap_reason or "price_recap")
+                    return _drop("PRICE_RECAP", "DROPPED_RECAP", recap_reason or "price_recap", remember=True)
+
+        if self.news_memory is not None and not is_8k:
+            is_dup, dup_item, dup_sim = self.news_memory.find_near_duplicate(event, primary_symbol, now_ms=now_ms)
+            if is_dup and dup_item is not None:
+                return _drop("MEMORY_DUP", "DROPPED_MEMORY_DUP", f"MEMORY_STORY_DUP({dup_sim:.0f}%:{dup_item.feed})")
         return None
 
     async def process_news_event(self, event: NewsEvent) -> PipelineOutcome:
@@ -250,16 +264,24 @@ class NewsTradingOrchestrator:
             # 2. Pre-LLM Атомарная Броня (< 0.1 мс, 0 токенов)
             now_pre_ms = self._now_ms_fn()
             guard_drop = await self._run_pre_llm_guards(
-                event, primary_symbol, sym_terms, match.prefilter_ts_ms, now_pre_ms,
+                event, primary_symbol, match.matched_symbols, sym_terms, match.prefilter_ts_ms, now_pre_ms,
                 has_hard_rule=(match.hard_rule_side is not None),
             )
             if guard_drop is not None:
                 return guard_drop
 
+            # 2б. Извлечение релевантной 72ч памяти ленты для сопоставления в LLM
+            mem_ctx, mem_hits = (
+                self.news_memory.query_context(event, primary_symbol, match.matched_symbols, now_ms=now_pre_ms)
+                if self.news_memory is not None
+                else ("", 0)
+            )
+            match_for_t1 = dataclasses.replace(match, memory_context=mem_ctx) if mem_ctx else match
+
             # 3. Tier-1 Semantic Classifier (fast_api | hybrid | rule_lexicon)
             t1_start = time.perf_counter()
             try:
-                verdict = await self.classifier.classify(match, primary_symbol)
+                verdict = await self.classifier.classify(match_for_t1, primary_symbol)
             except Exception as exc:
                 t1_ms = (time.perf_counter() - t1_start) * 1000.0
                 self.logger.warning(
@@ -298,8 +320,15 @@ class NewsTradingOrchestrator:
                 f"[PIPE_T1] ev={ev_short} sym={primary_symbol} feed={feed_s} eng={verdict.engine} "
                 f"side={verdict.side} conf={verdict.confidence_ratio:.2f} imp={verdict.impact_score} "
                 f"rumor={verdict.is_rumor} recap={verdict.is_price_recap} ent_ok={verdict.entity_match} "
+                f"novel={verdict.is_novel_catalyst} mem={mem_hits} "
                 f"dec={dec_tag} t1={t1_ms:.1f}ms reason=\"{verdict.reason}\" | {txt_s}"
             )
+            if self.news_memory is not None and not dec_tag.startswith("FALLBACK_NEXT"):
+                self.news_memory.record_event(
+                    event, primary_symbol, match.matched_symbols, decision=dec_tag,
+                    side=verdict.side, impact_score=verdict.impact_score, summary_hint=verdict.reason,
+                    now_ms=verdict.classify_ts_ms, force_flush=(dec_tag == "PASS_T1"),
+                )
 
             if verdict.side == "NEUTRAL":
                 self.gate.record_neutral_verdict(primary_symbol, sym_terms, now_ms=verdict.classify_ts_ms)
@@ -524,6 +553,12 @@ class NewsTradingOrchestrator:
         if filled:
             self.stats["orders_filled"] += 1
             self.gate.record_entry(primary_symbol, now_ms=ack_ts_ms, side=signal_side)
+            if self.news_memory is not None:
+                self.news_memory.record_event(
+                    event, primary_symbol, match.matched_symbols, decision="EXECUTED",
+                    side=signal_side, impact_score=verdict.impact_score, summary_hint=verdict.reason,
+                    now_ms=ack_ts_ms, force_flush=True,
+                )
             status = "EXECUTED"
         else:
             status = "ORDER_NOT_FILLED"

@@ -334,7 +334,9 @@
       "bans chip exports",
       "files for bankruptcy",
       "major security breach"
-    ]
+    ],
+    "max_entity_offset_chars": 420,
+    "_desc_max_entity_offset_chars": "Макс. смещение первого упоминания тикера от начала текста в символах (420; отсекает длинные отчёты вроде Pyth, где монета в 10-м абзаце; null = выкл)"
   },
   "classifier": {
     "engine": "hybrid",
@@ -510,7 +512,12 @@
       "behind the",
       "inside the",
       "got their jobs back",
-      "club of ousted"
+      "club of ousted",
+      "monthly research",
+      "weekly recap",
+      "date back to",
+      "dates back to",
+      "china syndrome"
     ],
     "_desc_editorial_terms": "Жёсткий Editorial/Opinion-фильтр: аналитика, прогнозы-обзоры и ретроспективы не открывают импульсные сделки",
     "local_nlp_enabled": true,
@@ -530,11 +537,13 @@
     "fast_api_enforce_entity_match": true,
     "_desc_fast_api_enforce_entity_match": "true = жёсткий программный сброс в NEUTRAL при entity_match=false от LLM",
     "fast_api_block_price_recap": true,
-    "_desc_fast_api_block_price_recap": "true = жёсткий программный сброс в NEUTRAL при is_price_recap=true от LLM"
+    "_desc_fast_api_block_price_recap": "true = жёсткий программный сброс в NEUTRAL при is_price_recap=true от LLM",
+    "fast_api_block_non_novel": true,
+    "_desc_fast_api_block_non_novel": "true = жёсткий программный сброс в NEUTRAL при is_novel_catalyst=false от LLM (пересказ/ретроспектива)"
   },
   "microstructure_gate": {
-    "max_event_age_ms": 5000,
-    "_desc_max_event_age_ms": "Максимальный возраст новости от source_ts_ms до гейта в мс (5000 = 5 сек)",
+    "max_event_age_ms": 15000,
+    "_desc_max_event_age_ms": "Максимальный возраст breaking-новости в мс (15000 = 15с; режет застрявшие перепечатки; для SEC 8-K действует 90000ms)",
     "max_quote_age_ms": 3000,
     "_desc_max_quote_age_ms": "Максимальный возраст последней котировки в мс (3000 = 3 сек)",
     "chase_window_sec": 3.0,
@@ -553,8 +562,8 @@
     "_desc_orderbook_guards_enabled": "false = проверки стакана (спред и глубина) временно отключены для паритета с aggTrades бэктестом; true = включить в лайве",
     "max_spread_ratio": 0.004,
     "_desc_max_spread_ratio": "Максимальный спред (ask-bid)/mid как доля от 1 (0.004 = 0.40%; работает при orderbook_guards_enabled=true)",
-    "min_top_book_notional_usd": 5000.0,
-    "_desc_min_top_book_notional_usd": "Минимальная ликвидность на лучшем уровне стакана в USD (работает при orderbook_guards_enabled=true)",
+    "min_top_book_notional_usd": 1000.0,
+    "_desc_min_top_book_notional_usd": "Минимальная ликвидность на 1-м тике стакана в USD (1000.0 = 2x от ордера $500 при узком тике NVDA/WLFI; спред контролируется отдельно)",
     "symbol_cooldown_sec": 120.0,
     "_desc_symbol_cooldown_sec": "Пост-входной кулдаун в секундах (120.0 = 2 мин): блокирует повторный вход по тому же тикеру после уже открытой сделки",
     "same_direction_burst_window_sec": 120.0,
@@ -626,26 +635,28 @@
     "breakeven": {
       "enabled": true,
       "_desc_enabled": "Слой 2 (WIDE_RIDE): ATR-адаптивный безубыток включается только после сильного хода, чтобы не выбивать ракету на первых 16с",
-      "trigger_atr_multiplier": 2.0,
+      "trigger_atr_multiplier": 1.2,
       "_desc_trigger_atr_multiplier": "Множитель ATR для включения безубытка: дистанция = max(mult * ATR, trigger_profit_ratio * entry) (2.0)",
-      "trigger_profit_ratio": 0.03,
+      "trigger_profit_ratio": 0.01,
       "_desc_trigger_profit_ratio": "Минимальный профит для перевода SL в безубыток как доля от 1 (0.03 = +3.00%)",
-      "offset_profit_ratio": 0.0025,
+      "offset_profit_ratio": 0.002,
       "_desc_offset_profit_ratio": "Сдвиг уровня безубытка в плюс для перекрытия комиссий и проскальзывания как доля от 1 (0.0025 = +0.25%)"
     },
     "early_no_follow_through": {
       "enabled": true,
       "_desc_enabled": "Слой 3: ранний временной срез мёртвой новости, которую рынок проигнорировал (главная защита MaxDD)",
-      "check_after_sec": 90.0,
-      "_desc_check_after_sec": "Через сколько секунд после входа проверять наличие реакции рынка (90.0 = 1.5 мин)",
+      "check_after_sec": 300.0,
+      "_desc_check_after_sec": "Через сколько секунд проверять срез ушедшей против нас ложной сделки (300.0 = 5 мин)",
       "min_favorable_move_ratio": 0.003,
       "_desc_min_favorable_move_ratio": "Минимальный пиковый ход в нашу сторону как доля от 1 (0.003 = +0.30%), ниже -> закрытие NO_FOLLOW_THROUGH",
       "min_favorable_atr_multiplier": 0.35,
       "_desc_min_favorable_atr_multiplier": "ATR-порог для раннего среза на check_after_sec: требуемый пик = max(min_favorable_move_ratio, mult * ATR / entry) (0.35)",
-      "mid_hold_check_sec": 300.0,
-      "_desc_mid_hold_check_sec": "Промежуточный контроль застрявшей сделки в секундах (300.0 = 5 мин): если нет профита -> выход NO_FOLLOW_THROUGH; null = выкл",
-      "mid_hold_min_profit_ratio": 0.002,
-      "_desc_mid_hold_min_profit_ratio": "Минимальный текущий профит к mid_hold_check_sec как доля от 1 (0.002 = +0.20%, ниже -> срез мёртвой позиции)"
+      "mid_hold_check_sec": 900.0,
+      "_desc_mid_hold_check_sec": "Контроль затянувшейся тишины в секундах (900.0 = 15 мин): если рынок так и не дал +0.30% -> выход NO_FOLLOW_THROUGH",
+      "mid_hold_min_profit_ratio": 0.0015,
+      "_desc_mid_hold_min_profit_ratio": "Минимальный текущий профит к mid_hold_check_sec (0.0015 = +0.15%, выше комиссий -> держим 20-45м волну)",
+      "adverse_cut_loss_ratio": 0.0025,
+      "_desc_adverse_cut_loss_ratio": "Порог убытка для раннего среза на check_after_sec (0.0025 = -0.25%): режем только ушедший против нас фейк, не убивая стоящий в нуле реальный шок; null = резать всегда"
     },
     "impulse_exhaustion": {
       "peak_stall_enabled": false,
@@ -668,16 +679,34 @@
     "trailing": {
       "enabled": true,
       "_desc_enabled": "Слой 5 (WIDE_RIDE): широкий адаптивный трейлинг-стоп max(mult * ATR, fix_val) для досиживания мега-импульсов",
-      "activation_atr_multiplier": 2.0,
+      "activation_atr_multiplier": 1.5,
       "_desc_activation_atr_multiplier": "Множитель ATR для активации трейлинга: дистанция = max(mult * ATR, activation_fixed_ratio * entry) (2.0)",
-      "activation_fixed_ratio": 0.03,
+      "activation_fixed_ratio": 0.012,
       "_desc_activation_fixed_ratio": "Минимальная фиксированная дистанция активации трейлинга как доля от 1 (0.03 = +3.00%)",
-      "callback_atr_multiplier": 2.5,
+      "callback_atr_multiplier": 1.2,
       "_desc_callback_atr_multiplier": "Множитель ATR для отката трейлинга от пика: шаг = max(mult * ATR, callback_fixed_ratio * peak) (2.5)",
-      "callback_fixed_ratio": 0.04,
+      "callback_fixed_ratio": 0.008,
       "_desc_callback_fixed_ratio": "Минимальный фиксированный шаг отката трейлинга как доля от 1 (0.04 = 4.00%)"
     },
-    "max_hold_sec": 900.0,
-    "_desc_max_hold_sec": "Жёсткий потолок времени удержания импульсной позиции в секундах (900.0 = 15 мин; null = без лимита)"
+    "max_hold_sec": 2700.0,
+    "_desc_max_hold_sec": "Жёсткий потолок времени удержания новостной позиции в секундах (2700.0 = 45 мин под 15-40м волны)"
+  },
+  "news_memory": {
+    "enabled": true,
+    "_desc_enabled": "true = включить персистентную 72ч память новостной ленты (привязка к монетам + тематический кросс-поиск + чистка хвоста)",
+    "retention_hours": 72.0,
+    "_desc_retention_hours": "Горизонт хранения новостей в кэше памяти в часах (72.0 = 3 суток; старше автоматически вычищается)",
+    "max_items_per_symbol": 40,
+    "_desc_max_items_per_symbol": "Максимум хранимых записей на одну монету в кэше памяти (40)",
+    "max_total_items": 250,
+    "_desc_max_total_items": "Общий потолок записей в кэше памяти по всему вочлисту (250)",
+    "prompt_max_items": 6,
+    "_desc_prompt_max_items": "Максимум релевантных прошлых новостей, подставляемых в LLM-промпт для проверки новизны (6)",
+    "prompt_max_chars": 900,
+    "_desc_prompt_max_chars": "Бюджет символов блока RECENT NEWS MEMORY в промпте LLM (900, безопасно под 8000 TPM Groq)",
+    "exact_story_dedup_hours": 24.0,
+    "_desc_exact_story_dedup_hours": "Окно быстрого локального MEMORY_DUP барьера (0 токенов) против буквальных перепечаток в часах (24.0)",
+    "exact_story_similarity_ratio": 0.86,
+    "_desc_exact_story_similarity_ratio": "Порог схожести token_set_ratio для локального MEMORY_DUP как доля от 1 (0.86 = 86%)"
   }
 }
