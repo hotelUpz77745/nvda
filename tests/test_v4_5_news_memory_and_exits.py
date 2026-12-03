@@ -331,6 +331,7 @@ class TestV45NewsMemoryAndExits(unittest.TestCase):
             passport.classifier.fast_api_fallback_models,
             ("qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
         )
+        self.assertAlmostEqual(passport.classifier.fast_api_429_max_wait_sec, 0.35, places=2)
         mapper = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter)
         ev = NewsEvent(
             "ev_doj_429", "tg_financialjuice", "@financialjuice",
@@ -374,18 +375,28 @@ class TestV45NewsMemoryAndExits(unittest.TestCase):
             cur = mode[0]
             if cur == "short_429":
                 if len(calls) == 1:
-                    raise RuntimeError("FastAPI LLM HTTP 429: TPM limit reached. Please try again in 0.45s.")
+                    raise RuntimeError("FastAPI LLM HTTP 429: TPM limit reached. Please try again in 0.25s.")
                 return ok_resp("retry_primary_ok")
-            if cur == "long_429_to_qwen":
+            if cur == "mid_429_to_qwen":
                 if model == "openai/gpt-oss-120b":
                     raise RuntimeError(
-                        "FastAPI LLM HTTP 429: Rate limit reached for model `openai/gpt-oss-120b`: Limit 8000, Used 7557. Please try again in 10.755s."
+                        "FastAPI LLM HTTP 429: Rate limit reached for model `openai/gpt-oss-120b`: Limit 8000, Used 7557. Please try again in 0.85s."
                     )
                 return ok_resp("qwen_fb_ok")
             if cur == "cascade_to_20b":
                 if model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
                     raise RuntimeError(f"FastAPI LLM HTTP 429: TPM exhausted for {model}. Please try again in 9.0s.")
                 return ok_resp("oss20b_fb_ok")
+            if cur == "tpm_preempt":
+                resp = ok_resp("preempt_trigger_ok")
+                if model == "openai/gpt-oss-120b":
+                    resp["_ratelimit_headers"] = {
+                        "x-ratelimit-limit-tokens": "8000",
+                        "x-ratelimit-remaining-tokens": "1200",
+                        "x-ratelimit-reset-tokens": "51s",
+                        "x-ratelimit-remaining-requests": "990",
+                    }
+                return resp
             return ok_resp("primary_recovered_ok")
 
         clf = FastApiLlmClassifier(
@@ -397,28 +408,28 @@ class TestV45NewsMemoryAndExits(unittest.TestCase):
             sleep_fn=fake_sleep,
         )
 
-        # Шаг А: короткий 429 (0.45s <= 2.0s) -> 1 ретрай primary без failover
+        # Шаг А: микропауза 429 (0.25s <= 0.35s) -> 1 быстрый ретрай primary без failover
         v_short = asyncio.run(clf.classify(match, "NVDAUSDT"))
         self.assertEqual(v_short.engine, "fast_api")
         self.assertEqual(clf.last_used_model, "openai/gpt-oss-120b")
         self.assertEqual(clf.rate_limit_retries, 1)
         self.assertEqual(clf.fallback_model_hits, 0)
         self.assertEqual(len(sleeps), 1)
-        self.assertAlmostEqual(sleeps[0], 0.50, places=2)
+        self.assertAlmostEqual(sleeps[0], 0.30, places=2)
 
-        # Шаг Б: длинный 429 (10.755s > 2.0s) -> мгновенный failover (0 sleep!) на qwen/qwen3.8-27b (256 tokens, без reasoning_effort)
+        # Шаг Б: даже 0.85s > 0.35s -> мгновенный failover (0 sleep!) на более дешёвую qwen/qwen3.8-27b (256 tokens, без reasoning_effort)
         calls.clear()
         sleeps.clear()
-        mode[0] = "long_429_to_qwen"
+        mode[0] = "mid_429_to_qwen"
         v_fb1 = asyncio.run(clf.classify(match, "NVDAUSDT"))
         self.assertEqual(v_fb1.engine, "fast_api_fb")
         self.assertEqual(clf.last_used_model, "qwen/qwen3.8-27b")
         self.assertEqual(len(sleeps), 0)
         self.assertEqual(calls, [("openai/gpt-oss-120b", 768, "low"), ("qwen/qwen3.8-27b", 256, None)])
 
-        # Шаг В: через 2 сек (120b ещё в кулдауне) -> прямой роутинг на qwen без лишнего 429 на 120b!
+        # Шаг В: через 0.3 сек (120b ещё в коротком кулдауне) -> прямой роутинг на qwen без лишнего 429 на 120b!
         calls.clear()
-        mono[0] += 2.0
+        mono[0] += 0.3
         v_route = asyncio.run(clf.classify(match, "NVDAUSDT"))
         self.assertEqual(v_route.engine, "fast_api_fb")
         self.assertEqual(calls, [("qwen/qwen3.8-27b", 256, None)])
@@ -439,6 +450,20 @@ class TestV45NewsMemoryAndExits(unittest.TestCase):
         self.assertEqual(v_rec.engine, "fast_api")
         self.assertEqual(clf.last_used_model, "openai/gpt-oss-120b")
         self.assertEqual(calls, [("openai/gpt-oss-120b", 768, "low")])
+
+        # Шаг Е: превентивное переключение по заголовкам Groq (rem_tok=1200 < 2200 -> расчётный кулдаун ~8.0с вместо 51с, 0 ошибок 429!)
+        calls.clear()
+        mode[0] = "tpm_preempt"
+        v_pre1 = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_pre1.engine, "fast_api")
+        self.assertEqual(clf.preemptive_switches, 1)
+        rem_cd = clf._cooldown_remaining_sec("openai/gpt-oss-120b")
+        self.assertGreater(rem_cd, 6.0)
+        self.assertLess(rem_cd, 10.0)
+        calls.clear()
+        v_pre2 = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_pre2.engine, "fast_api_fb")
+        self.assertEqual(calls, [("qwen/qwen3.8-27b", 256, None)])
 
 
 if __name__ == "__main__":

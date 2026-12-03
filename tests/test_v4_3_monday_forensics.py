@@ -66,8 +66,9 @@ class TestV43MondayForensics(unittest.TestCase):
         self.assertEqual(passport.classifier.engine, "fast_api")
         self.assertEqual(passport.classifier.fast_api_model, "openai/gpt-oss-120b")
         self.assertGreaterEqual(passport.classifier.fast_api_timeout_sec, 4.0)
-        self.assertEqual(passport.capital.risk_parity_risk_per_trade_usd, 10.0)
-        self.assertEqual(passport.capital.risk_parity_max_notional_usd, 500.0)
+        self.assertEqual(passport.capital.risk_parity_risk_per_trade_usd, 20.0)
+        self.assertEqual(passport.capital.risk_parity_min_notional_usd, 100.0)
+        self.assertEqual(passport.capital.risk_parity_max_notional_usd, 700.0)
 
         captured = {}
 

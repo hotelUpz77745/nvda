@@ -24,8 +24,21 @@ from NewsBot.INGESTION.base_feed import is_placeholder_secret
 
 FastApiTransportFn = Callable[[str, Dict[str, str], Dict[str, Any], float], Any]
 
+_DURATION_RE = re.compile(r"(?:(\d+)m)?([0-9]+(?:\.[0-9]+)?)(ms|s)", re.IGNORECASE)
 _RETRY_AFTER_RE = re.compile(r"try\s+again\s+in\s+(?:(\d+)m)?([0-9]+(?:\.[0-9]+)?)(ms|s)", re.IGNORECASE)
 _HTTP_FAILOVER_RE = re.compile(r"HTTP\s+(429|503|529|404)\b")
+
+
+def _parse_duration_sec(raw: Optional[str], default_sec: float = 8.0) -> float:
+    if raw:
+        m = _DURATION_RE.search(str(raw).strip())
+        if m is not None:
+            mins = float(m.group(1) or 0.0)
+            val = float(m.group(2))
+            unit = m.group(3).lower()
+            sec = (mins * 60.0) + (val / 1000.0 if unit == "ms" else val)
+            return max(0.05, min(120.0, sec))
+    return max(0.05, min(120.0, float(default_sec)))
 
 
 class _FastApiHttpError(RuntimeError):
@@ -156,6 +169,7 @@ class FastApiLlmClassifier(BaseNewsClassifier):
         self._model_cooldown_until: Dict[str, float] = {}
         self.rate_limit_retries: int = 0
         self.fallback_model_hits: int = 0
+        self.preemptive_switches: int = 0
         self.last_used_model: str = ""
         if self._transport is None and not self.cfg.fast_api_url:
             raise ValueError("classifier.fast_api_url must be set when engine='fast_api'")
@@ -292,15 +306,60 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             payload["reasoning_effort"] = "low"
         return payload
 
+    def _update_tpm_preemption(self, model_name: str, resp_headers: Any) -> None:
+        if not model_name or not resp_headers:
+            if model_name:
+                self._model_cooldown_until.pop(model_name, None)
+            return
+        hdr_low = {str(k).lower(): str(v) for k, v in resp_headers.items()}
+        rem_req_s = hdr_low.get("x-ratelimit-remaining-requests")
+        if rem_req_s is not None:
+            with contextlib.suppress(ValueError):
+                if int(rem_req_s) <= 0:
+                    wait_req = _parse_duration_sec(hdr_low.get("x-ratelimit-reset-requests"), default_sec=30.0)
+                    self._mark_model_cooldown(model_name, wait_req)
+                    self.preemptive_switches += 1
+                    self.logger.warning(
+                        f"[LLM_TPM_PREEMPT] model={model_name} rem_req=0 -> preemptive cooldown {wait_req:.1f}s"
+                    )
+                    return
+
+        rem_tok_s = hdr_low.get("x-ratelimit-remaining-tokens")
+        if rem_tok_s is not None:
+            with contextlib.suppress(ValueError):
+                rem_tok = int(rem_tok_s)
+                limit_tok = int(hdr_low.get("x-ratelimit-limit-tokens") or "0")
+                reserve = 2200 if ("gpt-oss" in model_name.lower()) else 1700
+                if rem_tok < reserve:
+                    reset_sec = _parse_duration_sec(hdr_low.get("x-ratelimit-reset-tokens"), default_sec=10.0)
+                    if limit_tok > 0:
+                        refill_sec = max(1.0, ((reserve - rem_tok) / float(limit_tok)) * 60.0 + 0.5)
+                        preempt_sec = min(reset_sec, refill_sec)
+                    else:
+                        preempt_sec = min(reset_sec, 10.0)
+                    self._mark_model_cooldown(model_name, preempt_sec)
+                    self.preemptive_switches += 1
+                    self.logger.warning(
+                        f"[LLM_TPM_PREEMPT] model={model_name} rem_tok={rem_tok}/{limit_tok} < {reserve} "
+                        f"-> preemptive cooldown {preempt_sec:.1f}s"
+                    )
+                    return
+        self._model_cooldown_until.pop(model_name, None)
+
     async def _post_chat_async(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = str(self.cfg.fast_api_url or "")
         headers = self._headers()
+        model_name = str(payload.get("model") or "").strip()
         self.last_call_mono = self._mono_fn()
         if self._transport is not None:
             res = self._transport(url, headers, payload, self.cfg.fast_api_timeout_sec)
             if inspect.isawaitable(res):
                 res = await res
-            return res if isinstance(res, dict) else {}
+            if isinstance(res, dict):
+                self._update_tpm_preemption(model_name, res.get("_ratelimit_headers"))
+                return res
+            self._model_cooldown_until.pop(model_name, None)
+            return {}
 
         session = await self._get_session()
         async with session.post(url, headers=headers, json=payload) as resp:
@@ -310,6 +369,7 @@ class FastApiLlmClassifier(BaseNewsClassifier):
                 default_sec = _default_cooldown_for_status(resp.status)
                 retry_sec = _parse_retry_after_sec(txt, resp.headers.get("Retry-After"), default_sec=default_sec)
                 raise _FastApiHttpError(resp.status, f"FastAPI LLM HTTP {resp.status}: {txt[:240]}", retry_after_sec=retry_sec)
+            self._update_tpm_preemption(model_name, resp.headers)
             data = await resp.json()
             return data if isinstance(data, dict) else {}
 
@@ -322,9 +382,7 @@ class FastApiLlmClassifier(BaseNewsClassifier):
     ) -> Dict[str, Any]:
         payload = self._build_payload(match, sym_u, model_override=model_name)
         try:
-            raw = await self._post_chat_async(payload)
-            self._model_cooldown_until.pop(model_name, None)
-            return raw
+            return await self._post_chat_async(payload)
         except Exception as exc:
             retryable = _extract_retryable_error(exc)
             if retryable is None:
@@ -333,14 +391,12 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             self._mark_model_cooldown(model_name, wait_sec)
             if status == 429 and wait_sec <= max_wait_sec:
                 self.logger.warning(
-                    f"[LLM_429_RETRY] sym={sym_u} model={model_name} http={status} wait={wait_sec:.2f}s <= {max_wait_sec:.1f}s"
+                    f"[LLM_429_RETRY] sym={sym_u} model={model_name} http={status} wait={wait_sec:.2f}s <= {max_wait_sec:.2f}s"
                 )
                 await self._sleep_short(wait_sec + 0.05)
                 self.rate_limit_retries += 1
                 try:
-                    raw = await self._post_chat_async(payload)
-                    self._model_cooldown_until.pop(model_name, None)
-                    return raw
+                    return await self._post_chat_async(payload)
                 except Exception as exc2:
                     retryable2 = _extract_retryable_error(exc2)
                     if retryable2 is not None:

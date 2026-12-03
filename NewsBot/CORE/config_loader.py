@@ -101,7 +101,7 @@ class ClassifierConfig:
     fast_api_block_price_recap: bool = True
     fast_api_block_non_novel: bool = True
     fast_api_fallback_models: Tuple[str, ...] = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b")
-    fast_api_429_max_wait_sec: float = 2.0
+    fast_api_429_max_wait_sec: float = 0.35
 
 
 @dataclass(frozen=True, slots=True)

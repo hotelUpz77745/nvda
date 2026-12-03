@@ -545,8 +545,8 @@
       "openai/gpt-oss-20b"
     ],
     "_desc_fast_api_fallback_models": "Резервная цепочка быстрых моделей с отдельными TPM-бакетами (суммарно 24K TPM) для мгновенного failover при HTTP 429/503/404",
-    "fast_api_429_max_wait_sec": 2.0,
-    "_desc_fast_api_429_max_wait_sec": "Макс. пауза в секундах для 1 короткого ретрая основной модели при HTTP 429; если wait > порога -> мгновенный failover"
+    "fast_api_429_max_wait_sec": 0.35,
+    "_desc_fast_api_429_max_wait_sec": "Макс. микропауза в секундах (0.35 = 350мс) для ретрая основной модели при 429; если wait > 0.35s -> мгновенный failover на более дешёвую резервную модель"
   },
   "microstructure_gate": {
     "max_event_age_ms": 15000,
