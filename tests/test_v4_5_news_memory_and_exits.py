@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from NewsBot.CLASSIFIER.fast_api_classifier import FastApiLlmClassifier
+from NewsBot.CLASSIFIER.fast_api_classifier import FastApiLlmClassifier, _parse_retry_after_sec
 from NewsBot.CORE.config_loader import (
     BreakevenConfig,
     EarlyNoFollowConfig,
@@ -27,7 +27,7 @@ from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.MICROSTRUCTURE.precomputed_orders import PrecomputedOrderCache
 from NewsBot.PREFILTER.entity_mapper import EntityWatchlistMapper
-from NewsBot.PREFILTER.news_memory_store import NewsMemoryStore
+from NewsBot.PREFILTER.news_memory_store import NewsMemoryStore, distill_essence_note
 from NewsBot.CORE.spec_manager import SpecManager
 from NewsPaper.CORE.paper_broker import PaperExecutionBroker
 
@@ -104,6 +104,20 @@ class TestV45NewsMemoryAndExits(unittest.TestCase):
             self.assertGreaterEqual(hits, 1)
             self.assertIn("RECENT NEWS MEMORY", ctx)
             self.assertIn("USD1 stablecoin faces OCC probe", ctx)
+            # Компактные пометки сути (экономия токенов: без фид-мусора |FJ / $NVDA - / пустых отписок)
+            note_clean = distill_essence_note(
+                "$NVDA - BREAKING: Nvidia CEO Huang says Megaspeed diverted chips in 2025.|FJ",
+                summary_hint="no clear actionable catalyst",
+            )
+            self.assertNotIn("$NVDA", note_clean)
+            self.assertNotIn("|FJ", note_clean)
+            self.assertNotIn("no clear actionable", note_clean)
+            self.assertLessEqual(len(note_clean), 96)
+            note_with_fact = distill_essence_note(
+                "$NVDA - Nvidia CEO testifies before Senate",
+                summary_hint="DOJ subpoena chip smuggling probe",
+            )
+            self.assertIn("DOJ subpoena", note_with_fact)
 
             # 6. Локальный MEMORY_DUP: буквальная перепечатка спустя 5 часов -> True (0 токенов)
             dup_nvda = NewsEvent(
@@ -289,6 +303,142 @@ class TestV45NewsMemoryAndExits(unittest.TestCase):
         )
         pos_fake, r5_fake = mgr.evaluate(pos_fake, 149.78, t0 + 305_000)  # -0.52% against SHORT
         self.assertEqual(r5_fake, "NO_FOLLOW_THROUGH")
+
+    def test_fast_api_429_short_retry_multimodel_failover_cooldown_and_cbsnews_drop(self) -> None:
+        # 1. Парсер Retry-After / Groq body
+        self.assertAlmostEqual(_parse_retry_after_sec("Please try again in 10.755s."), 10.755, places=3)
+        self.assertAlmostEqual(_parse_retry_after_sec("Please try again in 850ms."), 0.85, places=3)
+        self.assertAlmostEqual(_parse_retry_after_sec("Please try again in 1m5.5s."), 65.5, places=2)
+        self.assertAlmostEqual(_parse_retry_after_sec("limit reached", retry_after_header="3"), 3.0, places=2)
+
+        # 2. CBSNEWS из живого лога 16:02 UTC режется на входе Synoptic (0 токенов)
+        app_cfg = StrictConfigLoader.read_json(ROOT / "NewsPaper/CFG/app.json")
+        syn_cfg = SynopticConfig.from_dict(app_cfg["news_feeds"]["synoptic"])
+        cbs_payload = {
+            "data": {
+                "id": "01CBS1602",
+                "text": "CBSNEWS: HUANG PRESSED ON TIMELINE OF WHEN HE LEARNED ABOUT MEGASPEED INVESTIGATION",
+                "publishedAt": "2026-12-03T16:02:00.000Z",
+            }
+        }
+        self.assertIsNone(
+            SynopticWsFeed.parse_payload(cbs_payload, ignore_title_prefixes=syn_cfg.ignore_title_prefixes)
+        )
+
+        # 3. Тест 3-ступенчатого щита 429 (short retry -> qwen3.8-27b -> gpt-oss-20b -> recovery на 120b)
+        passport = self._load_prod_ai_passport()
+        self.assertEqual(
+            passport.classifier.fast_api_fallback_models,
+            ("qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
+        )
+        mapper = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter)
+        ev = NewsEvent(
+            "ev_doj_429", "tg_financialjuice", "@financialjuice",
+            "US DOJ issues subpoenas to Nvidia for assistance in chip smuggling investigations", "", None,
+            1_796_313_718_000, 1_796_313_719_000,
+        )
+        match = mapper.evaluate(ev)
+        self.assertIsNotNone(match)
+        assert match is not None
+
+        mono = [100.0]
+        sleeps = []
+        calls = []
+        mode = ["short_429"]
+
+        def fake_sleep(sec: float) -> None:
+            sleeps.append(sec)
+            mono[0] += sec
+
+        def ok_resp(reason: str):
+            return {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "side": "SHORT",
+                            "confidence_ratio": 0.90,
+                            "impact_score": 9,
+                            "is_rumor": False,
+                            "is_price_recap": False,
+                            "entity_match": True,
+                            "is_novel_catalyst": True,
+                            "reason": reason,
+                        })
+                    }
+                }]
+            }
+
+        def fake_transport(_url, _headers, payload, _timeout):
+            model = payload["model"]
+            calls.append((model, payload.get("max_completion_tokens"), payload.get("reasoning_effort")))
+            cur = mode[0]
+            if cur == "short_429":
+                if len(calls) == 1:
+                    raise RuntimeError("FastAPI LLM HTTP 429: TPM limit reached. Please try again in 0.45s.")
+                return ok_resp("retry_primary_ok")
+            if cur == "long_429_to_qwen":
+                if model == "openai/gpt-oss-120b":
+                    raise RuntimeError(
+                        "FastAPI LLM HTTP 429: Rate limit reached for model `openai/gpt-oss-120b`: Limit 8000, Used 7557. Please try again in 10.755s."
+                    )
+                return ok_resp("qwen_fb_ok")
+            if cur == "cascade_to_20b":
+                if model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+                    raise RuntimeError(f"FastAPI LLM HTTP 429: TPM exhausted for {model}. Please try again in 9.0s.")
+                return ok_resp("oss20b_fb_ok")
+            return ok_resp("primary_recovered_ok")
+
+        clf = FastApiLlmClassifier(
+            passport.classifier,
+            api_key="test_key",
+            transport=fake_transport,
+            now_ms_fn=lambda: 1_796_313_720_000,
+            mono_fn=lambda: mono[0],
+            sleep_fn=fake_sleep,
+        )
+
+        # Шаг А: короткий 429 (0.45s <= 2.0s) -> 1 ретрай primary без failover
+        v_short = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_short.engine, "fast_api")
+        self.assertEqual(clf.last_used_model, "openai/gpt-oss-120b")
+        self.assertEqual(clf.rate_limit_retries, 1)
+        self.assertEqual(clf.fallback_model_hits, 0)
+        self.assertEqual(len(sleeps), 1)
+        self.assertAlmostEqual(sleeps[0], 0.50, places=2)
+
+        # Шаг Б: длинный 429 (10.755s > 2.0s) -> мгновенный failover (0 sleep!) на qwen/qwen3.8-27b (256 tokens, без reasoning_effort)
+        calls.clear()
+        sleeps.clear()
+        mode[0] = "long_429_to_qwen"
+        v_fb1 = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_fb1.engine, "fast_api_fb")
+        self.assertEqual(clf.last_used_model, "qwen/qwen3.8-27b")
+        self.assertEqual(len(sleeps), 0)
+        self.assertEqual(calls, [("openai/gpt-oss-120b", 768, "low"), ("qwen/qwen3.8-27b", 256, None)])
+
+        # Шаг В: через 2 сек (120b ещё в кулдауне) -> прямой роутинг на qwen без лишнего 429 на 120b!
+        calls.clear()
+        mono[0] += 2.0
+        v_route = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_route.engine, "fast_api_fb")
+        self.assertEqual(calls, [("qwen/qwen3.8-27b", 256, None)])
+
+        # Шаг Г: каскадный 429 на qwen -> мгновенный failover на openai/gpt-oss-20b (768 tokens, reasoning_effort='low')
+        calls.clear()
+        mode[0] = "cascade_to_20b"
+        v_fb2 = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_fb2.engine, "fast_api_fb")
+        self.assertEqual(clf.last_used_model, "openai/gpt-oss-20b")
+        self.assertEqual(calls, [("qwen/qwen3.8-27b", 256, None), ("openai/gpt-oss-20b", 768, "low")])
+
+        # Шаг Д: после истечения кулдауна (12с) -> автоматический возврат на основную openai/gpt-oss-120b!
+        calls.clear()
+        mono[0] += 12.0
+        mode[0] = "recovered"
+        v_rec = asyncio.run(clf.classify(match, "NVDAUSDT"))
+        self.assertEqual(v_rec.engine, "fast_api")
+        self.assertEqual(clf.last_used_model, "openai/gpt-oss-120b")
+        self.assertEqual(calls, [("openai/gpt-oss-120b", 768, "low")])
 
 
 if __name__ == "__main__":

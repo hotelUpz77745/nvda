@@ -538,7 +538,14 @@
     "fast_api_block_price_recap": true,
     "_desc_fast_api_block_price_recap": "true = жёсткий программный сброс в NEUTRAL при is_price_recap=true от LLM",
     "fast_api_block_non_novel": true,
-    "_desc_fast_api_block_non_novel": "true = жёсткий программный сброс в NEUTRAL при is_novel_catalyst=false от LLM (пересказ/ретроспектива)"
+    "_desc_fast_api_block_non_novel": "true = жёсткий программный сброс в NEUTRAL при is_novel_catalyst=false от LLM (пересказ/ретроспектива)",
+    "fast_api_fallback_models": [
+      "qwen/qwen3.8-27b",
+      "openai/gpt-oss-20b"
+    ],
+    "_desc_fast_api_fallback_models": "Резервная цепочка быстрых моделей с отдельными TPM-бакетами (суммарно 24K TPM) для мгновенного failover при HTTP 429/503/404",
+    "fast_api_429_max_wait_sec": 2.0,
+    "_desc_fast_api_429_max_wait_sec": "Макс. пауза в секундах для 1 короткого ретрая основной модели при HTTP 429; если wait > порога -> мгновенный failover"
   },
   "microstructure_gate": {
     "max_event_age_ms": 15000,

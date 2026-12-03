@@ -8,8 +8,9 @@ import contextlib
 import datetime
 import inspect
 import os
+import re
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import aiohttp
 
@@ -22,6 +23,58 @@ from NewsBot.CORE.models import ClassificationVerdict, PrefilterMatch, VerdictSi
 from NewsBot.INGESTION.base_feed import is_placeholder_secret
 
 FastApiTransportFn = Callable[[str, Dict[str, str], Dict[str, Any], float], Any]
+
+_RETRY_AFTER_RE = re.compile(r"try\s+again\s+in\s+(?:(\d+)m)?([0-9]+(?:\.[0-9]+)?)(ms|s)", re.IGNORECASE)
+_HTTP_FAILOVER_RE = re.compile(r"HTTP\s+(429|503|529|404)\b")
+
+
+class _FastApiHttpError(RuntimeError):
+    """Типизированная HTTP-ошибка FastAPI LLM (подкласс RuntimeError для обратной совместимости)."""
+
+    def __init__(self, status: int, message: str, retry_after_sec: Optional[float] = None):
+        super().__init__(message)
+        self.status = int(status)
+        self.retry_after_sec = retry_after_sec
+
+
+def _parse_retry_after_sec(
+    error_text: str,
+    retry_after_header: Optional[str] = None,
+    default_sec: float = 10.0,
+) -> float:
+    m = _RETRY_AFTER_RE.search(error_text or "")
+    if m is not None:
+        mins = float(m.group(1) or 0.0)
+        val = float(m.group(2))
+        unit = m.group(3).lower()
+        sec = (mins * 60.0) + (val / 1000.0 if unit == "ms" else val)
+        return max(0.05, min(120.0, sec))
+    if retry_after_header:
+        with contextlib.suppress(ValueError):
+            hdr_val = float(str(retry_after_header).strip())
+            if hdr_val > 0.0:
+                return max(0.05, min(120.0, hdr_val))
+    return max(0.05, min(120.0, float(default_sec)))
+
+
+def _default_cooldown_for_status(status: int) -> float:
+    if status == 404:
+        return 120.0
+    return 10.0 if status == 429 else 5.0
+
+
+def _extract_retryable_error(exc: Exception) -> Optional[Tuple[int, float]]:
+    if isinstance(exc, _FastApiHttpError):
+        if exc.status in (429, 503, 529, 404):
+            default_sec = _default_cooldown_for_status(exc.status)
+            wait = exc.retry_after_sec if exc.retry_after_sec is not None else _parse_retry_after_sec(str(exc), default_sec=default_sec)
+            return exc.status, wait
+        return None
+    m = _HTTP_FAILOVER_RE.search(str(exc))
+    if m is not None:
+        st = int(m.group(1))
+        return st, _parse_retry_after_sec(str(exc), default_sec=_default_cooldown_for_status(st))
+    return None
 
 _INSTITUTIONAL_SYSTEM_PROMPT = (
     "You are a ruthless institutional intraday breaking-news catalyst classifier for Binance USD-M Futures.\n"
@@ -58,7 +111,7 @@ _INSTITUTIONAL_SYSTEM_PROMPT = (
     "(e.g., DOJ formally issues NEW subpoenas; official regulator/Comptroller confirms a formal probe to Congress for the first time; "
     "stablecoin supply suddenly crashes 38% alongside a new probe; brand-new export ban or SEC lawsuit) -> is_novel_catalyst=true!\n"
     "Return STRICT JSON ONLY:\n"
-    '{"side":"LONG"|"SHORT"|"NEUTRAL","confidence_ratio":0.0,"impact_score":1,"is_rumor":false,"is_price_recap":false,"entity_match":true,"is_novel_catalyst":true,"reason":"short_max_8_words"}'
+    '{"side":"LONG"|"SHORT"|"NEUTRAL","confidence_ratio":0.0,"impact_score":1,"is_rumor":false,"is_price_recap":false,"entity_match":true,"is_novel_catalyst":true,"reason":"factual_essence_max_8_words"}'
 )
 
 
@@ -85,17 +138,25 @@ class FastApiLlmClassifier(BaseNewsClassifier):
         api_key: Optional[str] = None,
         transport: Optional[FastApiTransportFn] = None,
         now_ms_fn: Callable[[], int] = lambda: int(time.time() * 1000),
+        mono_fn: Callable[[], float] = time.monotonic,
+        sleep_fn: Callable[[float], Any] = asyncio.sleep,
     ):
         self.cfg = cfg
         self.api_key: str = api_key if api_key is not None else os.environ.get(cfg.fast_api_key_env, "")
         self._transport = transport
         self._now_ms_fn = now_ms_fn
+        self._mono_fn = mono_fn
+        self._sleep_fn = sleep_fn
         self.logger = UnifiedLogger("FastApiLlm")
         self._session: Optional[aiohttp.ClientSession] = None
         self._warmup_task: Optional[asyncio.Task[None]] = None
         self._stop_warmup = asyncio.Event()
         self.last_call_mono: float = 0.0
         self.warmup_count: int = 0
+        self._model_cooldown_until: Dict[str, float] = {}
+        self.rate_limit_retries: int = 0
+        self.fallback_model_hits: int = 0
+        self.last_used_model: str = ""
         if self._transport is None and not self.cfg.fast_api_url:
             raise ValueError("classifier.fast_api_url must be set when engine='fast_api'")
 
@@ -183,7 +244,20 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             await self._session.close()
         self._session = None
 
-    def _build_payload(self, match: PrefilterMatch, symbol: str) -> Dict[str, Any]:
+    def _cooldown_remaining_sec(self, model_name: Optional[str]) -> float:
+        if not model_name:
+            return 0.0
+        return max(0.0, self._model_cooldown_until.get(model_name, 0.0) - self._mono_fn())
+
+    def _mark_model_cooldown(self, model_name: str, wait_sec: float) -> None:
+        self._model_cooldown_until[model_name] = self._mono_fn() + max(0.05, min(120.0, float(wait_sec)))
+
+    async def _sleep_short(self, sec: float) -> None:
+        res = self._sleep_fn(max(0.0, float(sec)))
+        if inspect.isawaitable(res):
+            await res
+
+    def _build_payload(self, match: PrefilterMatch, symbol: str, model_override: Optional[str] = None) -> Dict[str, Any]:
         ev = match.event
         now_ms = self._now_ms_fn()
         now_utc_s = datetime.datetime.fromtimestamp(now_ms / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -201,9 +275,9 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             f"{mem_part}"
             f"Title: {title_clean[:300]}{body_part}"
         )
-        model_name = self.cfg.fast_api_model or "openai/gpt-oss-120b"
+        model_name = (model_override or self.cfg.fast_api_model or "openai/gpt-oss-120b").strip()
         model_low = model_name.lower()
-        is_reasoning = ("gpt-oss" in model_low) or ("qwen3" in model_low)
+        is_reasoning = "gpt-oss" in model_low
         payload: Dict[str, Any] = {
             "model": model_name,
             "temperature": 0.0,
@@ -214,14 +288,14 @@ class FastApiLlmClassifier(BaseNewsClassifier):
                 {"role": "user", "content": user_msg},
             ],
         }
-        if "gpt-oss" in model_low:
+        if is_reasoning:
             payload["reasoning_effort"] = "low"
         return payload
 
     async def _post_chat_async(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = str(self.cfg.fast_api_url or "")
         headers = self._headers()
-        self.last_call_mono = time.monotonic()
+        self.last_call_mono = self._mono_fn()
         if self._transport is not None:
             res = self._transport(url, headers, payload, self.cfg.fast_api_timeout_sec)
             if inspect.isawaitable(res):
@@ -233,9 +307,103 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             apply_tcp_nodelay(resp)
             if resp.status >= 400:
                 txt = await resp.text()
-                raise RuntimeError(f"FastAPI LLM HTTP {resp.status}: {txt[:240]}")
+                default_sec = _default_cooldown_for_status(resp.status)
+                retry_sec = _parse_retry_after_sec(txt, resp.headers.get("Retry-After"), default_sec=default_sec)
+                raise _FastApiHttpError(resp.status, f"FastAPI LLM HTTP {resp.status}: {txt[:240]}", retry_after_sec=retry_sec)
             data = await resp.json()
             return data if isinstance(data, dict) else {}
+
+    async def _call_model_with_short_retry(
+        self,
+        match: PrefilterMatch,
+        sym_u: str,
+        model_name: str,
+        max_wait_sec: float,
+    ) -> Dict[str, Any]:
+        payload = self._build_payload(match, sym_u, model_override=model_name)
+        try:
+            raw = await self._post_chat_async(payload)
+            self._model_cooldown_until.pop(model_name, None)
+            return raw
+        except Exception as exc:
+            retryable = _extract_retryable_error(exc)
+            if retryable is None:
+                raise
+            status, wait_sec = retryable
+            self._mark_model_cooldown(model_name, wait_sec)
+            if status == 429 and wait_sec <= max_wait_sec:
+                self.logger.warning(
+                    f"[LLM_429_RETRY] sym={sym_u} model={model_name} http={status} wait={wait_sec:.2f}s <= {max_wait_sec:.1f}s"
+                )
+                await self._sleep_short(wait_sec + 0.05)
+                self.rate_limit_retries += 1
+                try:
+                    raw = await self._post_chat_async(payload)
+                    self._model_cooldown_until.pop(model_name, None)
+                    return raw
+                except Exception as exc2:
+                    retryable2 = _extract_retryable_error(exc2)
+                    if retryable2 is not None:
+                        self._mark_model_cooldown(model_name, retryable2[1])
+                    raise
+            raise
+
+    def _model_chain(self) -> Tuple[str, ...]:
+        primary = (self.cfg.fast_api_model or "openai/gpt-oss-120b").strip()
+        chain = [primary]
+        for fb in self.cfg.fast_api_fallback_models:
+            clean = str(fb).strip()
+            if clean and clean not in chain:
+                chain.append(clean)
+        return tuple(chain)
+
+    async def _post_with_resilience(self, match: PrefilterMatch, sym_u: str) -> Tuple[Dict[str, Any], str, bool]:
+        chain = self._model_chain()
+        primary = chain[0]
+        max_wait = max(0.0, float(self.cfg.fast_api_429_max_wait_sec))
+
+        ready = [m for m in chain if self._cooldown_remaining_sec(m) <= 0.0]
+        if not ready:
+            best_m = min(chain, key=self._cooldown_remaining_sec)
+            best_rem = self._cooldown_remaining_sec(best_m)
+            if best_rem <= max_wait:
+                self.logger.warning(
+                    f"[LLM_429_WAIT] sym={sym_u} all {len(chain)} models cooling down; waiting {best_rem:.2f}s for {best_m}"
+                )
+                await self._sleep_short(best_rem + 0.05)
+                self.rate_limit_retries += 1
+                ready = [best_m]
+            else:
+                raise _FastApiHttpError(
+                    429,
+                    f"FastAPI LLM HTTP 429: all {len(chain)} models in cooldown (min={best_rem:.1f}s for {best_m})",
+                    retry_after_sec=best_rem,
+                )
+
+        if ready[0] != primary:
+            p_rem = self._cooldown_remaining_sec(primary)
+            self.logger.warning(
+                f"[LLM_429_ROUTE] sym={sym_u} primary={primary} cooldown={p_rem:.1f}s -> direct fallback={ready[0]}"
+            )
+
+        for idx, model_name in enumerate(ready):
+            is_fb = model_name != primary
+            try:
+                raw = await self._call_model_with_short_retry(match, sym_u, model_name, max_wait)
+                if is_fb:
+                    self.fallback_model_hits += 1
+                return raw, model_name, is_fb
+            except Exception as exc:
+                retryable = _extract_retryable_error(exc)
+                has_next = (idx + 1) < len(ready)
+                if retryable is None or not has_next:
+                    raise
+                status, wait_sec = retryable
+                next_model = ready[idx + 1]
+                self.logger.warning(
+                    f"[LLM_429_FALLBACK] sym={sym_u} from={model_name} http={status} wait={wait_sec:.2f}s -> failover={next_model}"
+                )
+        raise RuntimeError("FastAPI LLM resilience chain exhausted")
 
     async def classify(self, match: PrefilterMatch, symbol: str) -> ClassificationVerdict:
         sym_u = symbol.upper().strip()
@@ -250,8 +418,9 @@ class FastApiLlmClassifier(BaseNewsClassifier):
                 classify_ts_ms=self._now_ms_fn(),
                 reason="missing_api_key",
             )
-        payload = self._build_payload(match, sym_u)
-        raw = await self._post_chat_async(payload)
+        raw, used_model, used_fallback = await self._post_with_resilience(match, sym_u)
+        self.last_used_model = used_model
+        engine_label = f"{self.engine_name}_fb" if used_fallback else self.engine_name
         choices = raw.get("choices")
         content = ""
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
@@ -293,7 +462,7 @@ class FastApiLlmClassifier(BaseNewsClassifier):
             confidence_ratio=round(conf, 4),
             impact_score=impact,
             is_rumor=is_rumor,
-            engine=self.engine_name,
+            engine=engine_label,
             classify_ts_ms=self._now_ms_fn(),
             reason=reason,
             is_price_recap=is_price_recap,

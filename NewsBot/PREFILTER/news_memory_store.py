@@ -20,6 +20,29 @@ except ImportError:  # pragma: no cover
     _rf_fuzz = None  # type: ignore[assignment]
 
 _TOKEN_RE = re.compile(r"[a-z0-9$]{2,24}")
+_WIRE_PREFIX_RE = re.compile(
+    r"^(?:\$[A-Z]{2,8}\s*[-–—:]\s*|(?:BREAKING|JUST\s+IN|URGENT|ALERT|UPDATE|EXCLUSIVE|WATCH)\s*[-–—:]\s*)+",
+    re.IGNORECASE,
+)
+_WIRE_SUFFIX_RE = re.compile(
+    r"(?:\s*\|[A-Z]{2,5}|\s*\$[A-Z]{2,8}|\s+[-–—]\s+(?:Reuters|Bloomberg|CNBC|WSJ|FT|DW\.com|The\s+[A-Z][\w\s]{2,28}))+$",
+    re.IGNORECASE,
+)
+_GENERIC_REASONS = frozenset(
+    {
+        "fast_api_json",
+        "no clear actionable catalyst",
+        "no new fundamental shock",
+        "no fundamental shock",
+        "no actionable catalyst",
+        "not actionable",
+        "routine noise",
+        "neutral noise",
+        "political noise",
+        "no market impact",
+        "missing_api_key",
+    }
+)
 _SHORT_KEY_TOKENS = frozenset({"sec", "doj", "occ", "bis", "fed", "ceo", "cfo", "etf", "h20", "8k", "us", "btc", "eth", "usd1", "wlfi", "wlf", "nvda", "tsla", "mstr", "coin", "doge"})
 _MEMORY_STOP_WORDS = frozenset(
     {
@@ -70,14 +93,80 @@ def _has_conflict(a_norm: str, b_norm: str) -> bool:
 def _fmt_age(age_ms: int) -> str:
     sec = max(0, int(age_ms // 1000))
     if sec < 60:
-        return f"{sec}s ago"
+        return f"{sec}s"
     mins = sec // 60
     if mins < 60:
-        return f"{mins}m ago"
+        return f"{mins}m"
     hours = sec / 3600.0
     if hours < 48.0:
-        return f"{hours:.1f}h ago"
-    return f"{hours / 24.0:.1f}d ago"
+        return f"{hours:.1f}h"
+    return f"{hours / 24.0:.1f}d"
+
+
+def _clean_essence_clause(text: str, max_len: int = 88) -> str:
+    """Сжимает заголовок/тело до сухой сути без фид-мусора ($NVDA -, BREAKING:, |FJ, суффиксов СМИ)."""
+    s = " ".join((text or "").split()).strip()
+    if not s:
+        return ""
+    s = _WIRE_PREFIX_RE.sub("", s).strip()
+    s = _WIRE_SUFFIX_RE.sub("", s).strip()
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return cut if len(cut) >= int(max_len * 0.6) else s[:max_len].rstrip(" ,;:-")
+
+
+def _is_generic_reason(reason: str) -> bool:
+    low = " ".join((reason or "").lower().split()).strip()
+    if not low or len(low) < 6:
+        return True
+    if low in _GENERIC_REASONS:
+        return True
+    return any(low.startswith(p) for p in ("no clear ", "no new ", "no immediate ", "lacks immediate ", "lacks clear "))
+
+
+def distill_essence_note(title: str, body: str = "", summary_hint: str = "", max_len: int = 96) -> str:
+    """
+    Формирует ультракомпактную пометку сути новости для кэша памяти и экономной подачи в LLM:
+    - очищает фид-обвязку ($NVDA -, BREAKING:, |FJ, - Outlet);
+    - добавляет содержательную LLM-пометку (summary_hint), отбрасывая пустые отписки;
+    - экономит ~2.5-3x токенов в блоке RECENT NEWS MEMORY.
+    """
+    core = _clean_essence_clause(title or body, max_len=80)
+    hint = " ".join((summary_hint or "").split()).strip()
+    if hint and not _is_generic_reason(hint):
+        # Убираем служебный префикс барьера ("not_novel:", "price_recap:") ради чистой сути
+        for pref in ("not_novel:", "price_recap:", "wrong_entity:"):
+            if hint.lower().startswith(pref):
+                hint = hint[len(pref) :].strip()
+        hint_clean = _clean_essence_clause(hint, max_len=52)
+        if hint_clean and core:
+            h_toks = set(extract_topic_tokens(hint_clean, max_tokens=10))
+            c_toks = set(extract_topic_tokens(core, max_tokens=12))
+            # Если LLM-пометка не дублирует уже сказанное в ядре — компактно дописываем в скобках
+            if hint_clean.lower() not in core.lower() and (not h_toks or len(h_toks - c_toks) >= 2):
+                merged = f"{core} ({hint_clean})"
+                return merged[:max_len].rstrip(" ,;:-")
+        if hint_clean and not core:
+            return hint_clean[:max_len]
+    return core[:max_len]
+
+
+def _compact_tag(symbol: str, decision: str, side: str, impact_score: int) -> str:
+    coin = symbol.upper().replace("USDT", "")[:6]
+    s_u = side.upper()
+    d_u = decision.upper()
+    if d_u == "EXECUTED":
+        st = f"EXEC-{s_u[0]}" if s_u in ("LONG", "SHORT") else "EXEC"
+    elif s_u == "LONG":
+        st = f"L{impact_score}" if impact_score > 0 else "L"
+    elif s_u == "SHORT":
+        st = f"S{impact_score}" if impact_score > 0 else "S"
+    elif d_u in ("STALE", "EDITORIAL", "PRICE_RECAP"):
+        st = d_u[:5]
+    else:
+        st = "NEUT"
+    return f"{coin}|{st}"
 
 
 @dataclass(slots=True)
@@ -126,13 +215,15 @@ class NewsMemoryItem:
                 if isinstance(toks_raw, list)
                 else extract_topic_tokens(f"{title} {raw.get('summary', '')}")
             )
+            summary_raw = str(raw.get("summary") or "").strip()
+            note_val = str(raw.get("note") or "").strip() or distill_essence_note(title, summary_raw, summary_raw)
             return cls(
                 ts_ms=ts_ms,
                 symbol=symbol,
                 symbols=syms or (symbol,),
                 feed=str(raw.get("feed") or "unknown").strip(),
                 title=title[:180],
-                summary=str(raw.get("summary") or "").strip()[:180],
+                summary=note_val[:110],
                 decision=str(raw.get("decision") or "SEEN").strip(),
                 side=str(raw.get("side") or "NONE").upper().strip(),
                 impact_score=int(raw.get("impact_score") or 0),
@@ -266,15 +357,10 @@ class NewsMemoryStore:
         if not title_clean:
             title_clean = " ".join((event.body or "").split())[:180]
         body_clean = " ".join((event.body or "").split())
-        if summary_hint.strip():
-            summary_clean = " ".join(summary_hint.split())[:160]
-        elif body_clean and body_clean.lower() != title_clean.lower():
-            summary_clean = body_clean[:160]
-        else:
-            summary_clean = ""
+        summary_clean = distill_essence_note(title_clean, body_clean, summary_hint, max_len=104)
 
         norm_title = EventDeduplicator.normalize_text(title_clean)
-        toks = extract_topic_tokens(f"{title_clean} {body_clean[:400]}")
+        toks = extract_topic_tokens(f"{title_clean} {summary_clean} {body_clean[:350]}")
         ev_ts = min(ts, int(event.source_ts_ms)) if int(event.source_ts_ms) > 0 else ts
         # Не даём слишком древнему RSS сдвинуть запись сразу за пределы retention_hours при записи
         cutoff_ms = ts - int(self.retention_hours * 3_600_000.0)
@@ -418,22 +504,23 @@ class NewsMemoryStore:
         # В промпте сортируем хронологически: самые свежие сверху — легче читать ИИ
         top_items.sort(key=lambda x: x.ts_ms, reverse=True)
 
-        lines: List[str] = [f"RECENT NEWS MEMORY (last {int(self.retention_hours)}h, newest first — already known to market):"]
+        lines: List[str] = [f"RECENT NEWS MEMORY ({int(self.retention_hours)}h essence notes, newest first):"]
         total_len = len(lines[0])
         included = 0
+        seen_notes: Set[str] = set()
         for it in top_items:
+            note_txt = it.summary.strip() if it.summary.strip() else distill_essence_note(it.title, max_len=96)
+            note_key = EventDeduplicator.normalize_text(note_txt)[:72]
+            if note_key and note_key in seen_notes:
+                continue
             age_s = _fmt_age(max(0, ts - it.ts_ms))
-            meta = f"{age_s} | {it.symbol} | {it.feed} | {it.decision}"
-            if it.side not in ("", "NONE"):
-                meta += f" {it.side}"
-            if it.impact_score > 0:
-                meta += f" i={it.impact_score}"
-            line = f"- [{meta}] {it.title[:120]}"
-            if it.summary and it.summary.lower() not in it.title.lower():
-                line += f" :: {it.summary[:70]}"
+            tag = _compact_tag(it.symbol, it.decision, it.side, it.impact_score)
+            line = f"- [{age_s}|{tag}] {note_txt}"
             if total_len + len(line) + 1 > self.prompt_max_chars and included >= 2:
                 break
             lines.append(line)
+            if note_key:
+                seen_notes.add(note_key)
             total_len += len(line) + 1
             included += 1
 

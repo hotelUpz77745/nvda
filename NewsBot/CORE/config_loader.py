@@ -100,6 +100,8 @@ class ClassifierConfig:
     fast_api_enforce_entity_match: bool = True
     fast_api_block_price_recap: bool = True
     fast_api_block_non_novel: bool = True
+    fast_api_fallback_models: Tuple[str, ...] = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b")
+    fast_api_429_max_wait_sec: float = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,6 +400,8 @@ class StrictConfigLoader:
             fast_api_enforce_entity_match=bool(cl_raw["fast_api_enforce_entity_match"]),
             fast_api_block_price_recap=bool(cl_raw["fast_api_block_price_recap"]),
             fast_api_block_non_novel=bool(cl_raw["fast_api_block_non_novel"]),
+            fast_api_fallback_models=tuple(str(m).strip() for m in cl_raw["fast_api_fallback_models"] if str(m).strip()),
+            fast_api_429_max_wait_sec=float(cl_raw["fast_api_429_max_wait_sec"]),
         )
 
         mg_raw = raw["microstructure_gate"]
@@ -487,12 +491,8 @@ class StrictConfigLoader:
                 check_after_sec=float(nf_raw["check_after_sec"]),
                 min_favorable_move_ratio=float(nf_raw["min_favorable_move_ratio"]),
                 min_favorable_atr_multiplier=float(nf_raw["min_favorable_atr_multiplier"]),
-                adverse_cut_loss_ratio=(
-                    float(nf_raw["adverse_cut_loss_ratio"]) if nf_raw["adverse_cut_loss_ratio"] is not None else None
-                ),
-                mid_hold_check_sec=(
-                    float(nf_raw["mid_hold_check_sec"]) if nf_raw["mid_hold_check_sec"] is not None else None
-                ),
+                adverse_cut_loss_ratio=float(nf_raw["adverse_cut_loss_ratio"]) if nf_raw["adverse_cut_loss_ratio"] is not None else None,
+                mid_hold_check_sec=float(nf_raw["mid_hold_check_sec"]) if nf_raw["mid_hold_check_sec"] is not None else None,
                 mid_hold_min_profit_ratio=float(nf_raw["mid_hold_min_profit_ratio"]),
             ),
             impulse_exhaustion=ImpulseExhaustionConfig(
@@ -558,6 +558,8 @@ class StrictConfigLoader:
             raise ValueError("classifier.min_confidence_ratio must be in (0, 1]")
         if not (1 <= p.classifier.min_impact_score <= 10):
             raise ValueError("classifier.min_impact_score must be in [1, 10]")
+        if p.classifier.fast_api_429_max_wait_sec < 0.0:
+            raise ValueError("classifier.fast_api_429_max_wait_sec must be >= 0")
 
         mg = p.microstructure_gate
         if mg.max_event_age_ms <= 0 or mg.max_quote_age_ms <= 0:
