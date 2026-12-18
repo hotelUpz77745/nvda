@@ -375,7 +375,10 @@ class NewsClusterRuntime:
                 storage_dir=analytics_dir,
                 symbols=list(passport.symbols),
             )
-            exit_mgr = ImpulseExitManager(passport.exit_management)
+            exit_mgr = ImpulseExitManager(
+                passport.exit_management,
+                equity_symbols=passport.microstructure_gate.equity_symbols,
+            )
             stop_calc = AtrStopCalculator(
                 cfg=passport.stop_loss,
                 spec_manager=spec_manager,

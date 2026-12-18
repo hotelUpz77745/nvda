@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime
 import time
 from collections import deque
 from typing import Callable, Deque, Dict, Optional, Sequence, Tuple
@@ -46,6 +47,7 @@ class MicrostructureGate:
         self._stop_loss_ms: Dict[Tuple[str, SideType], int] = {}
         self._neutral_term_ms: Dict[Tuple[str, str], int] = {}
         self._rss_sources = frozenset(s.strip().lower() for s in cfg.rss_story_sources if s.strip())
+        self._equity_symbols = frozenset(s.strip().upper() for s in cfg.equity_symbols if s.strip())
 
     @staticmethod
     def is_sec_8k(event: NewsEvent) -> bool:
@@ -183,6 +185,28 @@ class MicrostructureGate:
                     return False, "NEUTRAL_ECHO", f"NEUTRAL_TRIGGER_ECHO({norm_terms[0]},{min_rem_sec:.1f}s_left)"
 
         return True, "", "OK"
+
+    def check_equity_offhours(
+        self,
+        symbol: str,
+        event: NewsEvent,
+        impact_score: int,
+        now_ms: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        """Ночной фильтр для акционных перпов (22:00-09:00 UTC): требует SEC 8-K или impact >= 9."""
+        if not self.cfg.equity_offhours_filter_enabled or self.is_sec_8k(event):
+            return True, "OK"
+        sym = symbol.upper().strip()
+        if sym not in self._equity_symbols:
+            return True, "OK"
+        ts = int(now_ms) if now_ms is not None else self._now_ms_fn()
+        hour = datetime.datetime.fromtimestamp(ts / 1000.0, tz=datetime.timezone.utc).hour
+        s_h = int(self.cfg.equity_offhours_start_utc)
+        e_h = int(self.cfg.equity_offhours_end_utc)
+        in_window = (hour >= s_h or hour < e_h) if s_h > e_h else (s_h <= hour < e_h)
+        if in_window and int(impact_score) < int(self.cfg.equity_offhours_min_impact_score):
+            return False, f"EQUITY_OFFHOURS({hour:02d}UTC,imp={impact_score}<{self.cfg.equity_offhours_min_impact_score})"
+        return True, "OK"
 
     def evaluate(
         self,

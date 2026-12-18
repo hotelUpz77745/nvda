@@ -27,6 +27,33 @@ _CONTRAST_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Термины-признаки статей/подкастов: широкие ("why", "explained") ищем строго в заголовке,
+# чтобы подзаголовок "Why it matters:" в теле Axios/Semafor не убивал breaking-новости.
+_TITLE_ONLY_EDITORIAL_TERMS = frozenset(
+    {
+        "why",
+        "explained",
+        "here's why",
+        "heres why",
+        "here's how",
+        "heres how",
+        "what to know",
+        "what it means",
+        "could mean",
+        "lessons from",
+        "takeaways",
+        "winners and losers",
+        "opinion:",
+        "analysis:",
+        "outlook",
+        "boasts",
+        "aims to keep",
+        "behind the",
+        "inside the",
+        "watch:",
+    }
+)
+
 # Детектор рекапов УЖЕ случившегося движения цены (вход в такой заголовок = ловля дна/хая спустя часы!)
 _PRICE_RECAP_RE = re.compile(
     r"(?:"
@@ -164,12 +191,17 @@ class LocalFinancialNlpScorer:
     ):
         self.fuzzy_threshold_ratio: float = float(fuzzy_threshold_ratio)
 
-        self._editorial_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
+        self._editorial_title_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
+        self._editorial_body_auto: FastAhoCorasick[str] = FastAhoCorasick(whole_words_only=True)
         for term in editorial_terms:
             cleaned = str(term).strip()
-            if cleaned:
-                self._editorial_auto.add_pattern(cleaned, cleaned)
-        self._editorial_auto.build()
+            if not cleaned:
+                continue
+            self._editorial_title_auto.add_pattern(cleaned, cleaned)
+            if cleaned.lower() not in _TITLE_ONLY_EDITORIAL_TERMS:
+                self._editorial_body_auto.add_pattern(cleaned, cleaned)
+        self._editorial_title_auto.build()
+        self._editorial_body_auto.build()
 
         # Берём многословные катализаторы (>= 2 слов) для безопасного RapidFuzz-сопоставления
         self._fuzzy_phrases: List[Tuple[str, VerdictSide]] = []
@@ -198,15 +230,18 @@ class LocalFinancialNlpScorer:
         self, title: str, body: str = "", allow_question_filter: bool = True
     ) -> Tuple[bool, Optional[str]]:
         clean_title = self._normalize_quotes(EventDeduplicator.strip_publisher_suffix(title or ""))
-        clean_body = self._normalize_quotes(body or "")
-        combined = f"{clean_title}. {clean_body}".strip() if clean_body else clean_title
-
-        hits = list(self._editorial_auto.iter_matches(combined))
-        if hits:
-            return True, f"editorial:{hits[0].pattern}"
+        title_hits = list(self._editorial_title_auto.iter_matches(clean_title))
+        if title_hits:
+            return True, f"editorial:{title_hits[0].pattern}"
 
         if allow_question_filter and clean_title.endswith("?"):
             return True, "editorial:question_headline"
+
+        clean_body = self._normalize_quotes((body or "")[:1200])
+        if clean_body and clean_body.lower() != clean_title.lower():
+            body_hits = list(self._editorial_body_auto.iter_matches(clean_body))
+            if body_hits:
+                return True, f"editorial:{body_hits[0].pattern}"
 
         return False, None
 

@@ -145,7 +145,7 @@ class TestSignalAtomicityAndCooldowns(unittest.TestCase):
                 prefilter = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter, now_ms_fn=lambda: clock[0])
 
                 def _verdict(match: PrefilterMatch, sym: str) -> ClassificationVerdict:
-                    if "tariff" in match.event.title.lower():
+                    if "executive order" in match.event.title.lower():
                         return ClassificationVerdict(sym, "NEUTRAL", 0.90, 3, False, "fast_api", clock[0], "political_noise")
                     return ClassificationVerdict(sym, "LONG", 0.92, 9, False, "fast_api", clock[0], "catalyst")
 
@@ -157,21 +157,27 @@ class TestSignalAtomicityAndCooldowns(unittest.TestCase):
                 orch.on_book_ticker(BookTickerTick("TRUMPUSDT", 1.0, 50000.0, 1.001, 50000.0, t0))
                 orch.on_book_ticker(BookTickerTick("NVDAUSDT", 140.0, 100.0, 140.05, 100.0, t0))
 
-                # 1. Протухшая новость (> 30с) режется ДО LLM (0 токенов!)
+                # 0. Политический тарифный спам на TRUMPUSDT режется на Tier-0 без вызова LLM!
+                ev_tariff_spam = NewsEvent("tr_spam", "tree_news", "Tree", "President Trump announces new tariff package", "", None, t0, t0 + 10)
+                o_spam = await orch.process_news_event(ev_tariff_spam)
+                self.assertEqual(o_spam.status, "DROPPED_TIER0")
+                self.assertEqual(clf.calls, 0)
+
+                # 1. Протухшая новость (> 15с) режется ДО LLM (0 токенов!)
                 stale_ev = NewsEvent("st1", "tree_news", "Tree", "Trump signs crypto reserve order", "", None, t0 - 45_000, t0)
                 o_stale = await orch.process_news_event(stale_ev)
                 self.assertEqual(o_stale.status, "BLOCKED_GATE")
                 self.assertIn("STALE_EVENT", o_stale.reason)
                 self.assertEqual(clf.calls, 0)
 
-                # 2. Эхо-щит NEUTRAL по (TRUMPUSDT, term='tariff'): 1-я новость идёт в LLM -> NEUTRAL; 2-я через 15с с тем же term -> 0 токенов!
-                ev_t1 = NewsEvent("tr1", "tree_news", "Tree", "President Trump announces new tariff package", "", None, t0, t0 + 10)
+                # 2. Эхо-щит NEUTRAL по (TRUMPUSDT, term='executive order'): 1-я новость идёт в LLM -> NEUTRAL; 2-я через 15с -> 0 токенов!
+                ev_t1 = NewsEvent("tr1", "tree_news", "Tree", "President Trump drafts executive order on digital assets", "", None, t0, t0 + 10)
                 o_t1 = await orch.process_news_event(ev_t1)
                 self.assertEqual(o_t1.status, "DROPPED_NEUTRAL")
                 self.assertEqual(clf.calls, 1)
 
                 clock[0] = t0 + 15_000
-                ev_t2 = NewsEvent("tr2", "telegram_stream", "@WatcherGuru", "BREAKING: Donald Trump discusses fresh tariff measures", "", None, clock[0], clock[0] + 10)
+                ev_t2 = NewsEvent("tr2", "telegram_stream", "@WatcherGuru", "BREAKING: Donald Trump executive order remarks", "", None, clock[0], clock[0] + 10)
                 o_t2 = await orch.process_news_event(ev_t2)
                 self.assertEqual(o_t2.status, "DROPPED_COOLDOWN")
                 self.assertIn("NEUTRAL_TRIGGER_ECHO", o_t2.reason)

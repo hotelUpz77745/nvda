@@ -109,15 +109,15 @@
     },
     "sec_edgar": {
       "enabled": true,
-      "_desc_enabled": "Бесплатный прямой поллинг SEC EDGAR Atom Form 8-K (или WS sec-api.io при ws_mode=true)",
+      "_desc_enabled": "Бесплатный прямой поллинг SEC EDGAR Atom Form 8-K + Akamai CDN JSON по CIK (или WS sec-api.io)",
       "ws_mode": false,
-      "_desc_ws_mode": "false = бесплатный прямой SEC EDGAR Atom 8-K; true = платный wss://stream.sec-api.io",
+      "_desc_ws_mode": "false = бесплатный прямой SEC EDGAR; true = платный wss://stream.sec-api.io",
       "ws_url": "wss://stream.sec-api.io",
       "api_key_env": "SEC_API_KEY",
-      "edgar_atom_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&start=0&count=40&output=atom",
+      "edgar_atom_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&start=0&count=80&output=atom",
       "user_agent_env": "SEC_EDGAR_USER_AGENT",
-      "poll_interval_sec": 5.0,
-      "_desc_poll_interval_sec": "Период опроса бесплатного SEC EDGAR Atom в секундах (5.0 = безопасно из Токио в лимите SEC)",
+      "poll_interval_sec": 10.0,
+      "_desc_poll_interval_sec": "Период опроса SEC EDGAR в секундах (10.0 = безопасно без throttling SEC)",
       "http_timeout_sec": 15.0
     },
     "truth_social": {
@@ -358,6 +358,9 @@
         }
       },
       "symbols": [
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
         "NVDAUSDT",
         "TSLAUSDT",
         "TRUMPUSDT",

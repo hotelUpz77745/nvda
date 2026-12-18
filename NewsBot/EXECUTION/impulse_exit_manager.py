@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 from NewsBot.CORE.config_loader import ExitManagementConfig
 from NewsBot.CORE.models import ExitReasonType, OpenPosition
@@ -23,8 +23,9 @@ class ImpulseExitManager:
     6. Фиксированный TP (если задан) и жёсткий MaxHold.
     """
 
-    def __init__(self, cfg: ExitManagementConfig):
+    def __init__(self, cfg: ExitManagementConfig, equity_symbols: Sequence[str] = ()):
         self.cfg = cfg
+        self._equity_symbols = {str(s).upper().strip() for s in equity_symbols if str(s).strip()}
 
     @staticmethod
     def _favorable_profit_ratio(pos: OpenPosition, price: float) -> float:
@@ -86,7 +87,10 @@ class ImpulseExitManager:
         favorable_dist = (new_peak - pos.entry_price) if pos.side == "LONG" else (pos.entry_price - new_peak)
 
         if be_cfg.enabled and not be_locked and pos.entry_price > 0.0:
-            be_trigger_dist = max(be_cfg.trigger_atr_multiplier * atr_val, be_cfg.trigger_profit_ratio * pos.entry_price)
+            be_ratio = be_cfg.trigger_profit_ratio
+            if be_cfg.equity_trigger_profit_ratio is not None and pos.symbol.upper().strip() in self._equity_symbols:
+                be_ratio = be_cfg.equity_trigger_profit_ratio
+            be_trigger_dist = max(be_cfg.trigger_atr_multiplier * atr_val, be_ratio * pos.entry_price)
             if favorable_dist >= be_trigger_dist:
                 be_level = (
                     pos.entry_price * (1.0 + be_cfg.offset_profit_ratio)

@@ -176,8 +176,9 @@ class SynopticWsFeed(BaseNewsFeed):
                         heartbeat=self.cfg.ping_sec,
                         max_msg_size=0,
                     ) as ws:
+                        connected_at = time.monotonic()
+                        saw_payload = False
                         self._connected = True
-                        backoff = self.cfg.reconnect_min_sec
                         self.logger.info(
                             f"[SYNOPTIC] Connected to WS stream (streams={len(self.cfg.stream_ids) or 'account_default'})"
                         )
@@ -185,6 +186,7 @@ class SynopticWsFeed(BaseNewsFeed):
                             if self._stop.is_set():
                                 break
                             if msg.type == aiohttp.WSMsgType.TEXT:
+                                saw_payload = True
                                 recv_ms = int(time.time() * 1000)
                                 try:
                                     payload = loads_json(msg.data)
@@ -210,7 +212,12 @@ class SynopticWsFeed(BaseNewsFeed):
                                     self.events_emitted += 1
                                     await on_event(ev)
                             elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED):
+                                self.logger.warning(
+                                    f"[SYNOPTIC] WS closed ({msg.type.name}, code={ws.close_code}, extra={str(msg.extra or '')[:80]})"
+                                )
                                 break
+                        if (time.monotonic() - connected_at) >= 15.0 or saw_payload:
+                            backoff = self.cfg.reconnect_min_sec
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:

@@ -50,7 +50,18 @@
         "DOJ",
         "antitrust",
         "acquisition",
-        "steps down"
+        "steps down",
+        "SEC",
+        "subpoena",
+        "subpoenas",
+        "probe",
+        "investigation",
+        "fine",
+        "fines",
+        "lawsuit",
+        "sues",
+        "sued",
+        "earnings"
       ],
       "negation_terms": [
         "rumor",
@@ -84,7 +95,17 @@
         "reinstated",
         "lawsuit",
         "tariffs",
-        "cybercab"
+        "cybercab",
+        "SpaceX",
+        "xAI",
+        "merger",
+        "combination",
+        "valuation",
+        "termination",
+        "terminates",
+        "agreement",
+        "earnings",
+        "guidance"
       ],
       "negation_terms": [
         "rumor",
@@ -99,24 +120,32 @@
     "TRUMPUSDT": {
       "aliases": [
         "TRUMP",
+        "$TRUMP",
+        "TRUMP token",
+        "TRUMPUSDT",
         "Donald Trump",
         "President Trump",
-        "White House",
         "Truth Social"
       ],
       "sec_cik": null,
       "high_priority_terms": [
-        "tariff",
-        "tariffs",
+        "$TRUMP",
+        "TRUMP token",
+        "TRUMPUSDT",
+        "memecoin",
+        "meme coin",
         "crypto reserve",
         "strategic reserve",
         "executive order",
-        "ban",
-        "pause",
-        "delay",
-        "SEC chair",
-        "crypto",
-        "bitcoin"
+        "Binance",
+        "Coinbase",
+        "delisting",
+        "listing",
+        "SEC",
+        "hack",
+        "exploit",
+        "airdrop",
+        "unlock"
       ],
       "negation_terms": [
         "parody",
@@ -170,7 +199,13 @@
         "insolvent",
         "lawsuit",
         "investigation",
-        "probe"
+        "probe",
+        "OCC",
+        "charter",
+        "bank charter",
+        "CFTC",
+        "Senate",
+        "House"
       ],
       "negation_terms": [
         "rumor",
@@ -198,15 +233,14 @@
         "rate hike",
         "emergency",
         "strategic bitcoin reserve",
-        "tariffs",
-        "tariff",
         "ETF approved",
         "ETF rejected",
         "SEC approves",
         "SEC sues",
         "hack",
         "insolvent",
-        "selloff"
+        "FDIC",
+        "treasury"
       ],
       "negation_terms": [
         "rumor",
@@ -264,7 +298,16 @@
         "stock offering",
         "sells bitcoin",
         "SEC",
-        "8-K"
+        "8-K",
+        "BTC",
+        "downgrade",
+        "price target",
+        "target",
+        "margin call",
+        "liquidation",
+        "lawsuit",
+        "offering",
+        "preferred"
       ],
       "negation_terms": [
         "rumor",
@@ -294,10 +337,87 @@
         "hack",
         "breach",
         "listing",
-        "delisting"
+        "delisting",
+        "perpetual futures",
+        "perpetuals",
+        "derivatives",
+        "CFTC",
+        "futures",
+        "earnings",
+        "guidance",
+        "subpoena",
+        "SEC"
       ],
       "negation_terms": [
         "rumor",
+        "fake",
+        "parody",
+        "denies"
+      ],
+      "exclude_terms": []
+    },
+    "ETHUSDT": {
+      "aliases": [
+        "ETH",
+        "Ethereum",
+        "ETHUSDT",
+        "$ETH",
+        "Vitalik"
+      ],
+      "sec_cik": null,
+      "high_priority_terms": [
+        "ETF approved",
+        "ETF rejected",
+        "Spot ETF",
+        "staking",
+        "SEC approves",
+        "SEC sues",
+        "hack",
+        "exploit",
+        "upgrade",
+        "treasury",
+        "Binance",
+        "Coinbase",
+        "FOMC",
+        "rate hike",
+        "rate cut"
+      ],
+      "negation_terms": [
+        "rumor",
+        "unconfirmed",
+        "fake",
+        "parody",
+        "denies"
+      ],
+      "exclude_terms": []
+    },
+    "SOLUSDT": {
+      "aliases": [
+        "SOL",
+        "Solana",
+        "SOLUSDT",
+        "$SOL",
+        "Toly"
+      ],
+      "sec_cik": null,
+      "high_priority_terms": [
+        "ETF approved",
+        "ETF rejected",
+        "Spot ETF",
+        "outage",
+        "halted",
+        "halt",
+        "hack",
+        "exploit",
+        "SEC approves",
+        "SEC sues",
+        "treasury",
+        "Binance",
+        "Coinbase"
+      ],
+      "negation_terms": [
+        "rumor",
+        "unconfirmed",
         "fake",
         "parody",
         "denies"
@@ -601,7 +721,19 @@
     "stop_loss_cooldown_sec": 1800.0,
     "_desc_stop_loss_cooldown_sec": "Кулдаун по (symbol, side) после выхода по STOP_LOSS в секундах (1800.0 = 30 мин; защита от повторного входа)",
     "neutral_trigger_echo_cooldown_sec": 90.0,
-    "_desc_neutral_trigger_echo_cooldown_sec": "Эхо-щит ДО LLM по (symbol, trigger_term) после вердикта NEUTRAL в секундах (90.0 = 1.5 мин; другой триггер или hard_rule проходят сразу)"
+    "_desc_neutral_trigger_echo_cooldown_sec": "Эхо-щит ДО LLM по (symbol, trigger_term) после вердикта NEUTRAL в секундах (90.0 = 1.5 мин; другой триггер или hard_rule проходят сразу)",
+    "equity_symbols": [
+      "NVDAUSDT",
+      "TSLAUSDT",
+      "MSTRUSDT",
+      "COINUSDT"
+    ],
+    "_desc_equity_symbols": "Акционные фьючерсы корзины (отдельный профиль BE и ночной фильтр ликвидности)",
+    "equity_offhours_filter_enabled": true,
+    "equity_offhours_start_utc": 22,
+    "equity_offhours_end_utc": 9,
+    "equity_offhours_min_impact_score": 10,
+    "_desc_equity_offhours": "В неликвидное ночное окно NYSE (22:00-09:00 UTC) акции пускают только SEC 8-K или impact >= 9"
   },
   "entry_execution": {
     "order_type": "MARKET",
@@ -646,7 +778,9 @@
       "trigger_profit_ratio": 0.01,
       "_desc_trigger_profit_ratio": "Минимальный профит для перевода SL в безубыток как доля от 1 (0.03 = +3.00%)",
       "offset_profit_ratio": 0.002,
-      "_desc_offset_profit_ratio": "Сдвиг уровня безубытка в плюс для перекрытия комиссий и проскальзывания как доля от 1 (0.0025 = +0.25%)"
+      "_desc_offset_profit_ratio": "Сдвиг уровня безубытка в плюс для перекрытия комиссий и проскальзывания как доля от 1 (0.0025 = +0.25%)",
+      "equity_trigger_profit_ratio": 0.0055,
+      "_desc_equity_trigger_profit_ratio": "Уменьшенный порог BE для акций (+0.55%, перекрывает 0.10% комиссий вместо широкого крипто +1.0%)"
     },
     "early_no_follow_through": {
       "enabled": true,

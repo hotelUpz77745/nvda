@@ -89,8 +89,8 @@ class TestV42TrapFixes(unittest.TestCase):
         # Кейс строки 108 лога Токио: "TRUMP" раньше в тексте, чем "Nvidia" -> но NVDAUSDT должен быть первым!
         ev = NewsEvent(
             "trap2", "synoptic", "Synoptic",
-            "GOP, TRUMP ON COURSE TO CLASH OVER CHIP EXPORT CONTROLS",
-            "President Trump's alliance with Nvidia CEO Jensen Huang over export restrictions and tariffs.",
+            "GOP, TRUMP EXECUTIVE ORDER OVER CHIP EXPORT CONTROLS",
+            "President Trump's executive order and alliance with Nvidia CEO Jensen Huang over export restrictions.",
             None, 1_764_000_000_000, 1_764_000_000_100,
         )
         m = mapper.evaluate(ev)

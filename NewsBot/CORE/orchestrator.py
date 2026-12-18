@@ -219,6 +219,15 @@ class NewsTradingOrchestrator:
             is_dup, dup_item, dup_sim = self.news_memory.find_near_duplicate(event, primary_symbol, now_ms=now_ms)
             if is_dup and dup_item is not None:
                 return _drop("MEMORY_DUP", "DROPPED_MEMORY_DUP", f"MEMORY_STORY_DUP({dup_sim:.0f}%:{dup_item.feed})")
+            is_exec_dup, exec_item, exec_score = self.news_memory.find_executed_followup(
+                event, primary_symbol, now_ms=now_ms
+            )
+            if is_exec_dup and exec_item is not None:
+                return _drop(
+                    "MEMORY_DUP",
+                    "DROPPED_MEMORY_DUP",
+                    f"EXECUTED_STORY_FOLLOWUP({exec_score:.0f}%:{exec_item.feed})",
+                )
         return None
 
     async def process_news_event(self, event: NewsEvent) -> PipelineOutcome:
@@ -348,30 +357,40 @@ class NewsTradingOrchestrator:
             break
 
         assert verdict is not None
-        if cl_cfg.block_if_rumor and verdict.is_rumor:
-            lat = LatencyVector(
+
+        def _drop_post_t1(status: str, side_v: Any, reason_v: str, g_dec: Any = None) -> PipelineOutcome:
+            assert verdict is not None
+            lat_v = LatencyVector(
                 event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
-                match.prefilter_ts_ms, verdict.classify_ts_ms,
+                match.prefilter_ts_ms, verdict.classify_ts_ms, g_dec.gate_ts_ms if g_dec is not None else None,
             )
-            return PipelineOutcome(event.event_id, "DROPPED_RUMOR", primary_symbol, verdict.side, "IS_RUMOR", verdict, None, lat)
+            return PipelineOutcome(event.event_id, status, primary_symbol, side_v, reason_v, verdict, g_dec, lat_v)
+
+        if cl_cfg.block_if_rumor and verdict.is_rumor:
+            return _drop_post_t1("DROPPED_RUMOR", verdict.side, "IS_RUMOR")
 
         if verdict.confidence_ratio < cl_cfg.min_confidence_ratio or verdict.impact_score < cl_cfg.min_impact_score:
-            lat = LatencyVector(
-                event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
-                match.prefilter_ts_ms, verdict.classify_ts_ms,
-            )
             reason = f"LOW_SCORE(conf={verdict.confidence_ratio:.2f},impact={verdict.impact_score})"
-            return PipelineOutcome(event.event_id, "DROPPED_LOW_SCORE", primary_symbol, verdict.side, reason, verdict, None, lat)
+            return _drop_post_t1("DROPPED_LOW_SCORE", verdict.side, reason)
+
+        off_ok, off_reason = self.gate.check_equity_offhours(
+            primary_symbol, event, verdict.impact_score, now_ms=verdict.classify_ts_ms
+        )
+        if not off_ok:
+            if self.news_memory is not None:
+                self.news_memory.record_event(
+                    event, primary_symbol, match.matched_symbols, decision="DROP_OFFHOURS",
+                    side=verdict.side, impact_score=verdict.impact_score, summary_hint=verdict.reason,
+                    now_ms=verdict.classify_ts_ms, force_flush=False,
+                )
+            self.logger.info(f"[PIPE_GUARD] ev={ev_short} sym={primary_symbol} feed={feed_s} stage=OFFHOURS action=DROP reason={off_reason} | {txt_s}")
+            return _drop_post_t1("DROPPED_OFFHOURS", verdict.side, off_reason)
 
         self.stats["tier1_signals"] += 1
         signal_side = verdict.side  # LONG | SHORT
 
         if not self.trading_enabled:
-            lat = LatencyVector(
-                event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
-                match.prefilter_ts_ms, verdict.classify_ts_ms,
-            )
-            return PipelineOutcome(event.event_id, "SKIPPED_PAUSED", primary_symbol, signal_side, "TRADING_PAUSED", verdict, None, lat)
+            return _drop_post_t1("SKIPPED_PAUSED", signal_side, "TRADING_PAUSED")
 
         # Точка 2: повторная lock-free проверка антиделистера прямо перед Gate/ордером!
         delist_now = self._check_delisting(primary_symbol)
@@ -379,13 +398,9 @@ class NewsTradingOrchestrator:
             if self.fsm.is_in_position(primary_symbol) and self.fsm.get_active_side(primary_symbol) != signal_side:
                 await self.broker.submit_close_market_async(primary_symbol, reason="DELISTING")
                 self.fsm.sync_closed(primary_symbol, reason="DELISTING")
-            lat = LatencyVector(
-                event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
-                match.prefilter_ts_ms, verdict.classify_ts_ms,
-            )
-            return PipelineOutcome(event.event_id, "BLOCKED_DELISTING", primary_symbol, signal_side, "DELISTING_CACHE", verdict, None, lat)
+            return _drop_post_t1("BLOCKED_DELISTING", signal_side, "DELISTING_CACHE")
 
-        # Проверка same-side ДО Gate (чтобы не шуметь [PIPE_GATE] лишними блоками)
+        # Проверка same-side ДО Gate
         cur_open_side = self.fsm.get_active_side(primary_symbol)
         if cur_open_side == signal_side:
             self.stats["fsm_skipped"] += 1
@@ -393,11 +408,7 @@ class NewsTradingOrchestrator:
                 f"[FSM_SKIP] sym={primary_symbol} feed={feed_s} state=IN_POSITION({cur_open_side}) "
                 f"sig={signal_side} action=DROP reason=FSM_SAME_SIDE_OPEN ev={ev_short} | {txt_s}"
             )
-            lat = LatencyVector(
-                event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
-                match.prefilter_ts_ms, verdict.classify_ts_ms,
-            )
-            return PipelineOutcome(event.event_id, "SKIPPED_ALREADY_OPEN", primary_symbol, signal_side, "FSM_SAME_SIDE_OPEN", verdict, None, lat)
+            return _drop_post_t1("SKIPPED_ALREADY_OPEN", signal_side, "FSM_SAME_SIDE_OPEN")
 
         is_opposite_candidate = (cur_open_side is not None and cur_open_side != signal_side)
 
@@ -425,6 +436,12 @@ class NewsTradingOrchestrator:
 
         if not gate_dec.allowed:
             self.stats["gate_blocked"] += 1
+            if self.news_memory is not None:
+                self.news_memory.record_event(
+                    event, primary_symbol, match.matched_symbols, decision="GATE_BLOCK",
+                    side=signal_side, impact_score=verdict.impact_score, summary_hint=gate_dec.reason,
+                    now_ms=now_ms, force_flush=False,
+                )
             lat = LatencyVector(
                 event.event_id, event.source, primary_symbol, event.source_ts_ms, event.recv_ts_ms,
                 match.prefilter_ts_ms, verdict.classify_ts_ms, gate_dec.gate_ts_ms,

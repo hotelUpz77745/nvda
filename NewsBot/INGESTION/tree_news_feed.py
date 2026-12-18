@@ -61,6 +61,7 @@ class TreeNewsWsFeed(BaseNewsFeed):
         self.logger = UnifiedLogger("TreeNewsWsFeed")
         self._session: Optional[aiohttp.ClientSession] = None
         self.ignored_source_events: int = 0
+        self._rest_seen_ids: set[str] = set()
 
     @staticmethod
     def _clean_text(raw: str) -> str:
@@ -165,6 +166,31 @@ class TreeNewsWsFeed(BaseNewsFeed):
             raw_symbols=tuple(dict.fromkeys(raw_syms)),
         )
 
+    async def _poll_rest_outage_once(self, on_event: NewsCallbackFn) -> None:
+        if self._session is None or self._stop.is_set():
+            return
+        with contextlib.suppress(Exception):
+            async with self._session.get(
+                "https://news.treeofalpha.com/api/news?limit=15",
+                timeout=aiohttp.ClientTimeout(total=4.0),
+            ) as resp:
+                if resp.status != 200:
+                    return
+                rows = await resp.json(content_type=None)
+            if not isinstance(rows, list):
+                return
+            recv_ms = int(time.time() * 1000)
+            for row in rows:
+                ev = self.parse_payload(row, recv_ts_ms=recv_ms, ignore_sources=self.cfg.ignore_sources)
+                if ev is None or ev.event_id in self._rest_seen_ids:
+                    continue
+                if len(self._rest_seen_ids) > 500:
+                    self._rest_seen_ids.clear()
+                self._rest_seen_ids.add(ev.event_id)
+                if (recv_ms - ev.source_ts_ms) <= 30_000:
+                    self.events_emitted += 1
+                    await on_event(ev)
+
     async def run(self, on_event: NewsCallbackFn) -> None:
         if not self.cfg.enabled:
             return
@@ -178,6 +204,7 @@ class TreeNewsWsFeed(BaseNewsFeed):
         connector = aiohttp.TCPConnector(family=socket.AF_INET, ttl_dns_cache=300)
         self._session = aiohttp.ClientSession(connector=connector)
         backoff = self.cfg.reconnect_min_sec
+        outage_misses = 0
 
         try:
             while not self._stop.is_set():
@@ -194,8 +221,9 @@ class TreeNewsWsFeed(BaseNewsFeed):
                             mode_label = "authenticated"
                         else:
                             mode_label = "FREE public WS (no API key)"
+                        connected_at = time.monotonic()
                         self._connected = True
-                        backoff = self.cfg.reconnect_min_sec
+                        outage_misses = 0
                         self.logger.info(f"[TREE_NEWS] Connected to {self.cfg.ws_url} ({mode_label})")
                         async for msg in ws:
                             if self._stop.is_set():
@@ -212,6 +240,7 @@ class TreeNewsWsFeed(BaseNewsFeed):
                                     ignore_sources=self.cfg.ignore_sources,
                                 )
                                 if ev is not None:
+                                    self._rest_seen_ids.add(ev.event_id)
                                     self.events_emitted += 1
                                     await on_event(ev)
                                 elif isinstance(payload, dict) and self.cfg.ignore_sources:
@@ -219,12 +248,18 @@ class TreeNewsWsFeed(BaseNewsFeed):
                                     if src_lbl in self.cfg.ignore_sources:
                                         self.ignored_source_events += 1
                             elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED):
+                                self.logger.warning(f"[TREE_NEWS] WS closed ({msg.type.name}, code={ws.close_code})")
                                 break
+                        if (time.monotonic() - connected_at) >= 15.0:
+                            backoff = self.cfg.reconnect_min_sec
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
                     self._connected = False
+                    outage_misses += 1
                     self.logger.warning(f"[TREE_NEWS] Reconnecting in {backoff:.1f}s: {exc}")
+                    if outage_misses >= 2:
+                        await self._poll_rest_outage_once(on_event)
                     jitter = backoff * (0.7 + random.random() * 0.6)
                     with contextlib.suppress(asyncio.CancelledError):
                         await asyncio.sleep(min(self.cfg.reconnect_max_sec, jitter))

@@ -27,6 +27,7 @@ from NewsBot.ANALYTICS.backtest_report_writer import (
 )
 from NewsBot.ANALYTICS.backtest_tapes import build_breaking_tape_events, build_stress_tape_events
 from NewsBot.CLASSIFIER.classifier_factory import ClassifierFactory
+from NewsBot.CLASSIFIER.local_nlp_scorer import LocalFinancialNlpScorer
 from NewsBot.c_log import UnifiedLogger
 from NewsBot.CORE.config_loader import NewsStrategyPassport, StrictConfigLoader
 from NewsBot.CORE.models import AggTradeTick, NewsEvent, OpenPosition, SideType
@@ -38,6 +39,7 @@ from NewsBot.MICROSTRUCTURE.atr_calculator import AtrStopCalculator, compute_atr
 from NewsBot.MICROSTRUCTURE.market_state import RollingMarketState
 from NewsBot.MICROSTRUCTURE.microstructure_gate import MicrostructureGate
 from NewsBot.PREFILTER.entity_mapper import EntityWatchlistMapper
+from NewsBot.PREFILTER.news_memory_store import NewsMemoryStore
 from NewsBot.TG.tg_adapter import TelegramAdapter, resolve_tg_token_from_env
 
 KlinesWindowFn = Callable[[str, str, int, int, int], List[List[Any]]]
@@ -117,7 +119,10 @@ class NewsInterpreterBacktester:
         )
         self.prefilter = EntityWatchlistMapper(passport.symbols, passport.watchlist_entities, passport.prefilter)
         self.classifier = ClassifierFactory.create(passport.classifier)
-        self.exit_mgr = ImpulseExitManager(passport.exit_management)
+        self.exit_mgr = ImpulseExitManager(
+            passport.exit_management,
+            equity_symbols=passport.microstructure_gate.equity_symbols,
+        )
 
     def _compute_pre_event_atr_and_open(
         self, symbol: str, entry_target_ms: int
@@ -316,6 +321,26 @@ class NewsInterpreterBacktester:
         stop_calc = AtrStopCalculator(self.passport.stop_loss, self.spec_manager)
         gate = MicrostructureGate(self.passport.microstructure_gate, market_state, stop_calc=stop_calc)
         cl_cfg = self.passport.classifier
+        nm_cfg = self.passport.news_memory
+        nlp_guard = (
+            LocalFinancialNlpScorer(cl_cfg.editorial_terms, (), ())
+            if cl_cfg.local_nlp_enabled
+            else None
+        )
+        news_memory = (
+            NewsMemoryStore(
+                cache_file=None,
+                retention_hours=nm_cfg.retention_hours,
+                max_items_per_symbol=nm_cfg.max_items_per_symbol,
+                max_total_items=nm_cfg.max_total_items,
+                prompt_max_items=nm_cfg.prompt_max_items,
+                prompt_max_chars=nm_cfg.prompt_max_chars,
+                exact_story_dedup_hours=nm_cfg.exact_story_dedup_hours,
+                exact_story_similarity_ratio=nm_cfg.exact_story_similarity_ratio,
+            )
+            if nm_cfg.enabled
+            else None
+        )
 
         for ev in ordered:
             if self.dedup.is_duplicate(ev):
@@ -325,13 +350,60 @@ class NewsInterpreterBacktester:
             if match is None:
                 continue
             tier0_pass += 1
+            ev_ts_ms = int(ev.source_ts_ms)
+            is_8k = gate.is_sec_8k(ev)
+            verdict = None
             sym = match.matched_symbols[0]
-            verdict = await self.classifier.classify(match, sym)
-            if verdict.side == "NEUTRAL":
+            for idx, cand_sym in enumerate(match.matched_symbols[:2]):
+                sym = cand_sym
+                if nlp_guard is not None and not is_8k:
+                    is_ed, _ = nlp_guard.detect_editorial(ev.title, ev.body, allow_question_filter=True)
+                    if is_ed:
+                        if news_memory is not None:
+                            news_memory.record_event(ev, sym, match.matched_symbols, "EDITORIAL", now_ms=ev_ts_ms)
+                        verdict = None
+                        break
+                    if cl_cfg.fast_api_block_price_recap:
+                        is_recap, _ = nlp_guard.detect_price_recap(ev.title, ev.body)
+                        if is_recap:
+                            if news_memory is not None:
+                                news_memory.record_event(ev, sym, match.matched_symbols, "PRICE_RECAP", now_ms=ev_ts_ms)
+                            verdict = None
+                            break
+                if news_memory is not None and not is_8k:
+                    is_dup, _, _ = news_memory.find_near_duplicate(ev, sym, now_ms=ev_ts_ms)
+                    is_ex, _, _ = news_memory.find_executed_followup(ev, sym, now_ms=ev_ts_ms)
+                    if is_dup or is_ex:
+                        dropped_dups += 1
+                        verdict = None
+                        break
+                mem_ctx = news_memory.query_context(ev, sym, match.matched_symbols, now_ms=ev_ts_ms)[0] if news_memory is not None else ""
+                m_for_t1 = dataclasses.replace(match, memory_context=mem_ctx) if mem_ctx else match
+                v = await self.classifier.classify(m_for_t1, sym)
+                if news_memory is not None and not (v.side == "NEUTRAL" and not v.entity_match and (idx + 1) < len(match.matched_symbols[:2])):
+                    news_memory.record_event(
+                        ev, sym, match.matched_symbols,
+                        decision="PASS_T1" if (v.side != "NEUTRAL" and not (cl_cfg.block_if_rumor and v.is_rumor) and v.confidence_ratio >= cl_cfg.min_confidence_ratio and v.impact_score >= cl_cfg.min_impact_score) else "DROP",
+                        side=v.side, impact_score=v.impact_score, summary_hint=v.reason, now_ms=ev_ts_ms,
+                    )
+                if v.side == "NEUTRAL" and not v.entity_match and (idx + 1) < len(match.matched_symbols[:2]):
+                    continue
+                verdict = v
+                break
+            if verdict is None or verdict.side == "NEUTRAL":
                 continue
             if cl_cfg.block_if_rumor and verdict.is_rumor:
                 continue
             if verdict.confidence_ratio < cl_cfg.min_confidence_ratio or verdict.impact_score < cl_cfg.min_impact_score:
+                continue
+            off_ok, _ = gate.check_equity_offhours(sym, ev, verdict.impact_score, now_ms=ev_ts_ms)
+            if not off_ok:
+                if news_memory is not None:
+                    news_memory.record_event(
+                        ev, sym, match.matched_symbols, decision="DROP_OFFHOURS",
+                        side=verdict.side, impact_score=verdict.impact_score,
+                        summary_hint=verdict.reason, now_ms=ev_ts_ms,
+                    )
                 continue
             tier1_signals += 1
 
@@ -340,8 +412,18 @@ class NewsInterpreterBacktester:
                 gate=gate, market_state=market_state, stop_calc=stop_calc,
             )
             if res is not None:
+                if news_memory is not None:
+                    news_memory.record_event(
+                        ev, sym, match.matched_symbols, decision="EXECUTED",
+                        side=verdict.side, impact_score=verdict.impact_score, summary_hint=verdict.reason, now_ms=ev_ts_ms,
+                    )
                 results.append(res)
             elif skip_reason:
+                if news_memory is not None and skip_reason != "NO_AGG_TRADES":
+                    news_memory.record_event(
+                        ev, sym, match.matched_symbols, decision="GATE_BLOCK",
+                        side=verdict.side, impact_score=verdict.impact_score, summary_hint=skip_reason, now_ms=ev_ts_ms,
+                    )
                 if skip_reason.startswith(
                     ("COOLDOWN", "RSS_STORY_COOLDOWN", "NO_FOLLOW_COOLDOWN", "STOP_LOSS_COOLDOWN", "SAME_DIR_STORY_COOLDOWN")
                 ):

@@ -18,7 +18,12 @@ except ImportError:  # pragma: no cover
 
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
-_PUBLISHER_SUFFIX_RE = re.compile(r"\s+(?:-|–|—|\|)\s+[^-–—|]{2,40}$")
+_POSSESSIVE_S_RE = re.compile(r"([a-z0-9])['\u2019]s\b", re.IGNORECASE)
+_WIRE_TAIL_NOISE_RE = re.compile(
+    r"(?:\s*\|\s*(?:FJ|WJ|News|Twitter|Per\s+[^|]{1,24})|\s+@[A-Za-z0-9_]{2,32}|\s+\$[A-Z]{2,8})+$",
+    re.IGNORECASE,
+)
+_PUBLISHER_SUFFIX_RE = re.compile(r"\s+(?:-|–|—|\|)\s+[^-–—|]{1,40}\.?$")
 _TWITTER_HANDLE_TITLE_RE = re.compile(r"^.{1,80}\(@[A-Za-z0-9_]{1,32}\)$")
 _WIRE_PREFIX_RE = re.compile(
     r"^(?:[\W_]*?(?:just\s+in|breaking|urgent|alert|update|the\s+block|bloomberg|reuters|wsj|cnbc|unchained|forbes|fortune|semafor|thehill\.com|washingtonpost|techcrunch|wublockchain)\s*[:\-–—]\s*"
@@ -108,12 +113,20 @@ class EventDeduplicator:
 
     @staticmethod
     def strip_publisher_suffix(title: str) -> str:
-        return _PUBLISHER_SUFFIX_RE.sub("", title.strip()).strip()
+        cur = title.strip()
+        for _ in range(3):
+            nxt = _WIRE_TAIL_NOISE_RE.sub("", cur).strip()
+            nxt = _PUBLISHER_SUFFIX_RE.sub("", nxt).strip()
+            if nxt == cur:
+                break
+            cur = nxt
+        return cur
 
     @classmethod
     def normalize_text(cls, text: str) -> str:
         cleaned = cls.strip_publisher_suffix(text)
         cleaned = _WIRE_PREFIX_RE.sub("", cleaned).strip()
+        cleaned = _POSSESSIVE_S_RE.sub(r"\1", cleaned)
         cleaned = _THOUSANDS_COMMA_RE.sub(r"\1\2", cleaned)
         cleaned = _COMPACT_NUM_SUFFIX_RE.sub(
             lambda m: f"{m.group(1)} {'million' if m.group(2).lower() == 'm' else 'billion'}",

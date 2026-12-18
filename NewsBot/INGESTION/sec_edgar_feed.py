@@ -6,13 +6,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import html
 import os
 import re
 import socket
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import aiohttp
 
@@ -22,7 +23,11 @@ from NewsBot.CORE.models import NewsEvent
 from NewsBot.INGESTION.base_feed import BaseNewsFeed, NewsCallbackFn, is_placeholder_secret
 
 _ITEM_RE = re.compile(r"\bItem\s+(\d+\.\d{2})\b", re.IGNORECASE)
+_FORM_PREFIX_RE = re.compile(r"^\s*([A-Z0-9][A-Z0-9\-\/ ]{0,12}?)\s+-\s+", re.IGNORECASE)
+_IX_HEADER_RE = re.compile(r"<ix:header>.*?</ix:header>", re.IGNORECASE | re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
+_TRACKED_SUBMISSION_FORMS = frozenset({"8-K", "8-K/A", "10-Q", "10-Q/A", "425", "SC 13D", "SC 13D/A"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,10 +96,16 @@ class SecEdgarFeed(BaseNewsFeed):
         self._consecutive_poll_errors: int = 0
 
     def parse_atom_xml(self, xml_text: str, recv_ts_ms: Optional[int] = None) -> List[NewsEvent]:
-        """Разбирает SEC EDGAR Atom XML в список NewsEvent с извлечёнными 8-K Item кодами."""
+        """Разбирает SEC EDGAR Atom XML в список NewsEvent с безопасной защитой от пустых/HTML ответов."""
+        clean_xml = (xml_text or "").strip()
+        if not clean_xml or "<feed" not in clean_xml.lower():
+            return []
         now_ms = int(recv_ts_ms) if recv_ts_ms is not None else int(time.time() * 1000)
         events: List[NewsEvent] = []
-        root = ET.fromstring(xml_text)
+        try:
+            root = ET.fromstring(clean_xml)
+        except ET.ParseError:
+            return []
 
         for entry in root.findall("atom:entry", _ATOM_NS):
             entry_id = (entry.findtext("atom:id", default="", namespaces=_ATOM_NS) or "").strip()
@@ -115,7 +126,8 @@ class SecEdgarFeed(BaseNewsFeed):
                 if cik in combined or (cik_short and f"({cik})" in combined) or (url and cik_short in url):
                     matched_syms.append(sym)
 
-            form_type = "8-K" if "8-K" in title.upper() else None
+            m_form = _FORM_PREFIX_RE.match(title)
+            form_type = m_form.group(1).strip().upper() if m_form else ("8-K" if "8-K" in title.upper() else None)
             events.append(
                 NewsEvent(
                     event_id=entry_id or f"edgar_{now_ms}_{len(events)}",
@@ -132,6 +144,130 @@ class SecEdgarFeed(BaseNewsFeed):
                 )
             )
         return events
+
+    @staticmethod
+    def extract_filing_excerpt(raw_html: str, max_chars: int = 1200) -> str:
+        """Извлекает читаемый текст SEC-документа (без iXBRL-шапки), с фокусом на первый блок Item X.XX."""
+        stripped_ix = _IX_HEADER_RE.sub(" ", raw_html or "")
+        txt = html.unescape(_HTML_TAG_RE.sub(" ", stripped_ix))
+        txt = re.sub(r"\s+", " ", txt).strip()
+        if not txt:
+            return ""
+        m_item = _ITEM_RE.search(txt)
+        if m_item is not None:
+            return txt[m_item.start() : m_item.start() + max_chars].strip()
+        return txt[:max_chars].strip()
+
+    def parse_submissions_json(
+        self,
+        symbol: str,
+        cik10: str,
+        payload: Dict[str, Any],
+        recv_ts_ms: Optional[int] = None,
+    ) -> List[NewsEvent]:
+        """Разбирает быстрый JSON Akamai CDN data.sec.gov/submissions/CIK{cik}.json."""
+        now_ms = int(recv_ts_ms) if recv_ts_ms is not None else int(time.time() * 1000)
+        company = str(payload.get("name") or symbol).strip()
+        recent = (payload.get("filings") or {}).get("recent") or {}
+        forms = recent.get("form") or []
+        accs = recent.get("accessionNumber") or []
+        acc_dts = recent.get("acceptanceDateTime") or []
+        fdates = recent.get("filingDate") or []
+        items_col = recent.get("items") or []
+        prim_docs = recent.get("primaryDocument") or []
+        prim_descs = recent.get("primaryDocDescription") or []
+
+        out: List[NewsEvent] = []
+        limit = min(8, len(forms))
+        cik_num = int(cik10)
+        sym_u = symbol.upper().strip()
+        for idx in range(limit):
+            form = str(forms[idx] or "").strip().upper()
+            if form not in _TRACKED_SUBMISSION_FORMS:
+                continue
+            acc = str(accs[idx] or f"{cik10}_{idx}").strip()
+            acc_nodash = acc.replace("-", "")
+            doc_name = str(prim_docs[idx] if idx < len(prim_docs) else "").strip()
+            doc_url = (
+                f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{acc_nodash}/{doc_name}"
+                if doc_name
+                else f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{acc_nodash}/{acc}-index.htm"
+            )
+            raw_items = items_col[idx] if idx < len(items_col) else []
+            items: Tuple[str, ...] = (
+                tuple(str(it).strip() for it in raw_items if str(it).strip())
+                if isinstance(raw_items, list)
+                else ()
+            )
+            ts_raw = str((acc_dts[idx] if idx < len(acc_dts) else "") or (fdates[idx] if idx < len(fdates) else "")).strip()
+            src_ts_ms = _parse_iso_ms(f"{ts_raw}T00:00:00+00:00" if len(ts_raw) == 10 else ts_raw, now_ms)
+            desc = str(prim_descs[idx] if idx < len(prim_descs) else form).strip()
+            items_s = f" Items: {', '.join(items)}" if items else ""
+            title = f"SEC {form} - {company} ({sym_u}){items_s}"
+            out.append(
+                NewsEvent(
+                    event_id=f"edgar_sub:{acc}",
+                    source="sec_edgar",
+                    author="SEC EDGAR",
+                    title=title,
+                    body=desc,
+                    url=doc_url,
+                    source_ts_ms=src_ts_ms,
+                    recv_ts_ms=now_ms,
+                    sec_form_type=form,
+                    sec_items=items,
+                    raw_symbols=(sym_u,),
+                )
+            )
+        return out
+
+    async def _poll_submissions_cik(
+        self, cik10: str, sym: str, headers: Dict[str, str], warmup_only: bool
+    ) -> List[NewsEvent]:
+        assert self._session is not None
+        url = f"https://data.sec.gov/submissions/CIK{cik10}.json"
+        json_hdrs = {"User-Agent": headers["User-Agent"], "Accept": "application/json"}
+        async with self._session.get(
+            url, headers=json_hdrs, timeout=aiohttp.ClientTimeout(total=self.cfg.http_timeout_sec)
+        ) as resp:
+            if resp.status != 200:
+                return []
+            payload = await resp.json(content_type=None)
+        if not isinstance(payload, dict):
+            return []
+        fresh: List[NewsEvent] = []
+        for ev in self.parse_submissions_json(sym, cik10, payload):
+            if ev.event_id in self._seen_entry_ids:
+                continue
+            self._seen_entry_ids.add(ev.event_id)
+            if warmup_only:
+                continue
+            if ev.url and ev.url.endswith(".htm"):
+                with contextlib.suppress(Exception):
+                    async with self._session.get(
+                        ev.url,
+                        headers={"User-Agent": headers["User-Agent"]},
+                        timeout=aiohttp.ClientTimeout(total=min(5.0, self.cfg.http_timeout_sec)),
+                    ) as doc_resp:
+                        if doc_resp.status == 200:
+                            chunk = await doc_resp.content.read(131072)
+                            excerpt = self.extract_filing_excerpt(chunk.decode("utf-8", errors="replace"))
+                            if excerpt:
+                                ev = NewsEvent(
+                                    event_id=ev.event_id,
+                                    source=ev.source,
+                                    author=ev.author,
+                                    title=ev.title,
+                                    body=excerpt,
+                                    url=ev.url,
+                                    source_ts_ms=ev.source_ts_ms,
+                                    recv_ts_ms=ev.recv_ts_ms,
+                                    sec_form_type=ev.sec_form_type,
+                                    sec_items=ev.sec_items,
+                                    raw_symbols=ev.raw_symbols,
+                                )
+            fresh.append(ev)
+        return fresh
 
     def parse_sec_api_ws_payload(self, payload: Any, recv_ts_ms: Optional[int] = None) -> List[NewsEvent]:
         """Разбирает JSON-массив/объект от wss://stream.sec-api.io."""
@@ -188,29 +324,41 @@ class SecEdgarFeed(BaseNewsFeed):
             "Accept-Encoding": "gzip, deflate",
         }
         first_pass = True
+        cik_items = list(self.cik_to_symbol.items())
         while not self._stop.is_set():
+            sleep_sec = float(self.cfg.poll_interval_sec)
             try:
+                events: List[NewsEvent] = []
                 if self._atom_fetcher is not None:
                     xml_text = await asyncio.to_thread(self._atom_fetcher)
+                    events.extend(self.parse_atom_xml(xml_text))
                 else:
                     assert self._session is not None
-                    async with self._session.get(
-                        self.cfg.edgar_atom_url,
-                        headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=self.cfg.http_timeout_sec),
-                    ) as resp:
-                        if resp.status != 200:
-                            self.logger.warning(f"[SEC_EDGAR] HTTP {resp.status}")
-                            await asyncio.sleep(self.cfg.poll_interval_sec)
-                            continue
-                        xml_text = await resp.text()
+                    if cik_items:
+                        batches = await asyncio.gather(
+                            *(self._poll_submissions_cik(cik, sym, headers, warmup_only=first_pass) for cik, sym in cik_items),
+                            return_exceptions=True,
+                        )
+                        for res in batches:
+                            if isinstance(res, list):
+                                events.extend(res)
+                    if self.cfg.edgar_atom_url:
+                        with contextlib.suppress(Exception):
+                            async with self._session.get(
+                                self.cfg.edgar_atom_url,
+                                headers=headers,
+                                timeout=aiohttp.ClientTimeout(total=self.cfg.http_timeout_sec),
+                            ) as resp:
+                                if resp.status == 200:
+                                    atom_txt = await resp.text()
+                                    if "<feed" in atom_txt.lower():
+                                        events.extend(self.parse_atom_xml(atom_txt))
                 self._connected = True
                 if self._consecutive_poll_errors > 0:
                     self.logger.info(
                         f"[SEC_EDGAR] Recovered after {self._consecutive_poll_errors} consecutive poll errors"
                     )
                     self._consecutive_poll_errors = 0
-                events = self.parse_atom_xml(xml_text)
                 for ev in events:
                     if ev.event_id in self._seen_entry_ids:
                         continue
@@ -227,16 +375,17 @@ class SecEdgarFeed(BaseNewsFeed):
                 self._connected = False
                 self._consecutive_poll_errors += 1
                 err_desc = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                sleep_sec = min(120.0, float(self.cfg.poll_interval_sec) * (2 ** min(4, self._consecutive_poll_errors)))
                 if self._consecutive_poll_errors in (1, 5) or (self._consecutive_poll_errors % 10 == 0):
                     self.logger.warning(
-                        f"[SEC_EDGAR] Poll error (#{self._consecutive_poll_errors}): {err_desc}"
+                        f"[SEC_EDGAR] Poll error (#{self._consecutive_poll_errors}): {err_desc} (next in {sleep_sec:.1f}s)"
                     )
                 else:
                     self.logger.debug(
                         f"[SEC_EDGAR] Poll error (#{self._consecutive_poll_errors}): {err_desc}"
                     )
             with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.sleep(self.cfg.poll_interval_sec)
+                await asyncio.sleep(sleep_sec)
 
     async def _run_ws_stream(self, on_event: NewsCallbackFn) -> None:
         if is_placeholder_secret(self.api_key):
